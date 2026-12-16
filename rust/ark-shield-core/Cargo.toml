@@ -1,0 +1,30 @@
+[package]
+name = "ark-shield-core"
+version = "0.1.0"
+edition = "2021"
+description = "Formally verified end-to-end Lightning privacy primitives for Ark (CMZ14 KVAC, WS-Ark, BIP-340 Taproot PTLCs, Anonymous Anti-DoS)"
+
+[features]
+default = ["p521", "pq-research", "simulator", "file-wal"]
+p521 = []
+pq-research = []
+simulator = ["pq-research"]
+file-wal = []
+
+[dependencies]
+ark-shield-verified-core = { path = "../ark-shield-verified-core" }
+bitcoin = { version = "0.32.9", features = ["rand-std"] }
+rand = "0.8.6"
+zeroize = "1.9.0"
+
+[[example]]
+name = "bench_pq_prover"
+required-features = ["pq-research"]
+
+[[example]]
+name = "export_vectors"
+required-features = ["p521", "pq-research"]
+
+[[example]]
+name = "sim_500_users"
+required-features = ["simulator"]

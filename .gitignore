@@ -1,0 +1,19 @@
+# Rust build artifacts
+rust/ark-shield-core/target/
+**/target/
+
+# Lean 4 Lake build cache
+lean/.lake/
+lean-vcv/.lake/
+**/.lake/
+
+# Python cache
+**/__pycache__/
+*.pyc
+
+# OS / Editor
+.DS_Store
+*.swp
+*.swo
+.vscode/
+.idea/

@@ -1,0 +1,193 @@
+# Formal Verification & Scoped Implementation Refinement
+
+Bark-Shield maintains two complementary Lean 4 workspaces paired with a `#![no_std]` / `#![forbid(unsafe_code)]` Rust verification core (`rust/ark-shield-verified-core/`, actively delegated to by `ark-shield-core`) and an executable Rust-to-Lean differential refinement oracle (`lean/RefinementOracle.lean`):
+
+1. **Zero-Mathlib Core Proof Library ([`lean/ArkPrivacyLean/`](../lean/ArkPrivacyLean/)):** Pure Lean 4 (`v4.33.1`, `autoImplicit := false`, **zero Mathlib**, **zero `VCVio`**, **zero `sorry`**, **zero `native_decide`**, **zero custom axioms**), rebuilding incrementally in `< 2 s`. All **250 audited theorems/instances** in [`AxiomCheck.lean`](../lean/ArkPrivacyLean/AxiomCheck.lean) are verified both by `#print axioms` and by a **compile-time `run_cmd` axiom gate** (`AxiomAudit.lean`) that fails `lake build` immediately on any `sorryAx`, `Lean.ofReduceBool`, `Lean.trustCompiler`, or custom axiom.
+2. **Split VCV-io Adaptive ROM Workspace ([`lean-vcv/BarkShieldVcv/`](../lean-vcv/BarkShieldVcv/)):** Separate Lean `v4.36.0` Lake project importing `../lean` directly via `srcDir = "../lean"` (keeping `lean/` zero-Mathlib and fast), proving **15 audited VCV-io declarations** (`BarkShieldVcv/Audit.lean`, same compile-time `AxiomAudit` gate) covering adaptive Pointcheval–Stern Schnorr EUF-CMA (generic and concrete `ZMod P521_N`), zero-loss adaptor completion $\le$ DLog, two-role split-vs-shared ROM equivalence, framed RO domain disjointness, measure-theoretic Vector-Pedersen hiding & 64/256-slot binding, and generic adaptive Fiat–Shamir Σ-protocol extraction.
+
+Every audited declaration in both workspaces depends strictly on standard Lean foundations (`propext`, `Classical.choice`, `Quot.sound` — or strictly constructive `[propext, Quot.sound]` / `[]` as enforced by `assertConstructiveAxioms`).
+
+---
+
+## High-Level Proof Dependency Overview
+
+Synced with the full 26-module dependency graph in [`docs/PROOF_GRAPH.md`](./PROOF_GRAPH.md) (`✓` green = proved, `◐` amber = proved under explicit scope boundary listed in §7, `○` grey = open, `◇` dashed = assumption):
+
+```mermaid
+flowchart TD
+    classDef done fill:#d3f9d8,stroke:#2b8a3e,color:#0b3d1a
+    classDef part fill:#fff3bf,stroke:#e67700,color:#4a2c00
+    classDef todo fill:#e9ecef,stroke:#868e96,color:#495057
+    classDef hyp  fill:#ffffff,stroke:#868e96,color:#343a40,stroke-dasharray: 5 3
+
+    subgraph HYP["Explicit Assumptions"]
+        A1["◇ DLog / DDH & ROM / AGM"]:::hyp
+        A2["◇ BCIKS20 Johnson Bound"]:::hyp
+        A3["◇ CT Curve & Bitcoin L1"]:::hyp
+    end
+    style HYP fill:none,stroke:#868e96
+
+    subgraph CORE["Zero-Mathlib Pure Lean 4 Core (lean/ - 250 Audited Decls)"]
+        C1["✓ Unconditional Primality<br/>SECP_N, SECP_P, KOALA_P, P521_P, P521_N"]:::done
+        C2["✓ Transcript Framing & Wide Bias<br/>U64_BE, 33 Tags, 66B vs 98B, Pack66"]:::done
+        C3["✓ Algebra, 3-Regime PTLC & FSMs<br/>Conservation, Pre-Broadcast, Quarantine, WAL"]:::done
+        C4["✓ Toy Non-Vacuity & AxiomAudit<br/>ToyGroup SECP_N/P521_N + run_cmd Gate"]:::done
+        C5["◐ Idealized Reductions, SHVZK & PQ Ceilings<br/>DDH, Static AGM, Fixed Fork, F_p7/F_p8 BCIKS"]:::part
+        C6["◐ Active Scoped Refinement<br/>verified-core + 17,500 Oracle Diff Checks"]:::part
+    end
+    style CORE fill:none,stroke:#868e96
+
+    subgraph VCV["Split VCV-io Workspace (lean-vcv/ - 15 Audited Decls)"]
+        V1["✓ Two-Role & Framed ROM Core<br/>CALLA game_liftComp & Split-vs-Shared RO"]:::done
+        V2["✓ Adaptive Schnorr & Adaptor DLog<br/>Pointcheval-Stern P-521 & Zero-Loss Adaptor"]:::done
+        V3["✓ Vector-Pedersen & Adaptive Sigma FS<br/>BP51 64 / AggBP51 256 Binding & Replay Fork"]:::done
+    end
+    style VCV fill:none,stroke:#868e96
+
+    subgraph NEXT["Remaining Formalization Boundaries"]
+        N1["○ Adaptive CMZ14 AGM/ROM & UC Composition"]:::todo
+        N2["○ Bulletproofs (x, y, z) Bridge & Concurrent MuSig2"]:::todo
+        N3["○ MDS WHIR Mask, MIR Extraction & L1 Regtest"]:::todo
+    end
+    style NEXT fill:none,stroke:#868e96
+
+    C1 --> C4
+    C2 --> C4
+    C3 --> C4
+    C1 --> C5
+    A1 --> C5
+    A2 --> C5
+    C3 --> C5
+    C3 --> C6
+    C1 --> V2
+    C2 --> V1
+    A1 --> V2
+    A1 --> V3
+    C5 -.-> N1
+    V3 -.-> N1
+    C5 -.-> N2
+    V2 -.-> N2
+    V3 -.-> N2
+    C5 -.-> N3
+    C6 -.-> N3
+    A3 -.-> N3
+```
+
+---
+
+## 1. Verification Summary
+
+| Verification Layer | Artifact | Scope & Result |
+|---|---|---|
+| **Pure Lean 4 Compile-Time Axiom Gate** | [`lean/ArkPrivacyLean/AxiomAudit.lean`](../lean/ArkPrivacyLean/AxiomAudit.lean) + [`AxiomCheck.lean`](../lean/ArkPrivacyLean/AxiomCheck.lean) | **250 / 250 audited theorems/instances PASS** across 22 proof modules (`0` `sorryAx`, `0` `Lean.ofReduceBool`, `0` `Lean.trustCompiler`, `0` warnings; `run_cmd` `assertStandardAxioms` on all 250 + `assertConstructiveAxioms` on 23 constructive/kernel-certified theorems) |
+| **Split VCV-io Adaptive ROM Suite** | [`lean-vcv/BarkShieldVcv/Audit.lean`](../lean-vcv/BarkShieldVcv/Audit.lean) | **15 / 15 audited declarations PASS** across 4 modules (`Core/Oracle`, `TwoRoleOracle`, `AdaptiveSchnorrAndAdaptor`, `PedersenAndBulletproofBridge`; same compile-time `AxiomAudit` gate; imports `../lean` via `srcDir = "../lean"`) |
+| **Core Algebra & State Machines** | `Group`, `KvacSoundness`, `PtlcBridge`, `WsArkAtomicity`, `StateMachinePrivacy`, `PqVoucherSoundness`, `BulletproofSoundness`, `SessionSafety` | **73 audited theorems** (49 algebra + 24 state machine) covering exact satoshi conservation, 9-eq `HonestIssue` algebra, exhaustive 3-regime PTLC timelock partition + Gateway LN-CLTV margin safety + strict BIP-340 3-of-3 keypath adaptor (`ParitySign.unique`), pre-broadcast forfeit safety (`UniformConnectorUnlock`) vs. post-confirm hostage deadlock, WAL safety, and quarantine |
+| **Kernel-Checked Primality (Unconditional `SECP_N` & `P521_N`)** | [`lean/ArkPrivacyLean/P521OrderPrimeCert.lean`](../lean/ArkPrivacyLean/P521OrderPrimeCert.lean) + [`LucasPrimality.lean`](../lean/ArkPrivacyLean/LucasPrimality.lean) | **31 audited theorems/instances** (`decide +kernel` certificates for `SECP_N`, `SECP_P`, `KOALA_P`, `P521_P`, AND **complete 63-node Pratt/Lucas certificate for `P521_N`**, providing unconditional `instPrimeSecpN` and **`instPrimeP521N`** in `[propext, Quot.sound]`) |
+| **Transcript Framing, Wide Bias & P-521 Packed66** | [`TranscriptFraming.lean`](../lean/ArkPrivacyLean/TranscriptFraming.lean) + [`WideScalarBias.lean`](../lean/ArkPrivacyLean/WideScalarBias.lean) | **16 audited theorems** proving `U64_BE` length-prefixed framing injectivity (`domain_inj`, `query_inj`), XOF output-length disjointness, 33-tag registry pairwise distinctness (0 axioms), exact wide-reduction TV bounds (`66 B` `≈ 2^{-2.86}` vs. `98 B` `< 2^{-262}`), 7-spare-bit `127`-multiple malleability trap, packed66 `[y000000x]` canonical roundtrip/reserved-bit rejection, and parity-free P-521 adaptor completeness/extraction |
+| **Toy Non-Vacuity Witness** | [`lean/ArkPrivacyLean/ToyNonVacuity.lean`](../lean/ArkPrivacyLean/ToyNonVacuity.lean) | **6 audited theorems** instantiating `PrimeGroup` concretely via `ToyGroup q := Scalar q` over both `SECP_N` and `P521_N`, proving non-vacuity of `kvacShow_full_issuer_unlinkability_perfect`, `ws_ark_end_to_end_privacy_composed`, `ptlc_three_regime_timelock_partition`, and `p521_packed_adaptor_complete_and_extract` |
+| **Computational Reductions & PQ Ceilings** | `GameHopping`, `ForkingLemma`, `CollisionReduction`, `IpaExtraction`, `CmzAgmUnforgeability`, `WhirSoundnessComposition` | **53 audited theorems** covering ElGamal IND-CPA $\le$ DDH, fixed-statement Bellare–Neven ROM forking, SHA-256 Merkle collision, inductive 6–8 round IPA extraction, static non-adaptive CMZ14 AGM EUF-CMA ($\le 3/q$), and non-vacuous WHIR/BCIKS20/BHT theorems covering BOTH Round 0 (`2^64`) and Round 1 (`2^70` ≥ `2^{69.5}`) + `η^{-3}` slack (`F_{p^7}` vs `F_{p^8}`) |
+| **Exact Zero-Knowledge & CMZ14 Unlinkability** | [`lean/ArkPrivacyLean/ZeroKnowledgeSimulation.lean`](../lean/ArkPrivacyLean/ZeroKnowledgeSimulation.lean) | **38 audited theorems** proving **full CMZ14 issuer-unlinkability** over uniform `t ∈ Z_q*` (`uBar ≠ O`) and `(z1, z2, r, rho) ∈ Z_q^4` (unconditional on both `secp256k1` and `P-521`), Anti-DoS `reveal_m1 = true` **5-equation** SHVZK, 5-eq `Show`, 9-eq `HonestIssue`, Schnorr, PTLC, Bulletproofs blinding, and conditional WHIR/CFS17 linear-mask HVZK |
+| **Modular Composition & Attack Barriers** | [`lean/ArkPrivacyLean/CompositionSecurity.lean`](../lean/ArkPrivacyLean/CompositionSecurity.lean) | **24 audited theorems** covering Shoup's Difference Lemma, multi-instance DDH hybrid, Bellare–Neven Pillar-2 `Q/H` soundness (`honest_issue_cheating_soundness_bound`), coupled rational union-bound classical (`secp256k1` & unconditional `P-521`) & PQ round soundness, Ark→LN privacy over per-output indexed `connectorUnlockViewIndexed` (+ non-uniform leak contrast) & Sybil-stuffing bound, Frozen-Heart forgery & transcript injectivity, Eurocrypt 2021 ROS poly-time threshold, and Wagner $k$-tree break at $\ell = 16$ |
+| **Active Scoped Rust-to-Lean Refinement** | [`lean/ArkPrivacyLean/RustRefinement.lean`](../lean/ArkPrivacyLean/RustRefinement.lean) + [`rust/ark-shield-verified-core/src/lib.rs`](../rust/ark-shield-verified-core/src/lib.rs) | **9 audited forward-simulation theorems** (incl. `rust_pr1_stock_refresh_exact_conservation_and_bounds`, `(24-bit lo, 27-bit hi)` `rust_koala_limb_no_overflow_8in_8out`, 19-entry `CANONICAL_DENOMS_SAT`, `DEFAULT_MAX_LEAVES = 2048`) + **11/11** `#![no_std]` unit tests + **17,500 / 17,500** bit-exact differential checks (14 command families) against compiled native Lean 4 [`RefinementOracle.lean`](../lean/RefinementOracle.lean) |
+
+---
+
+## 2. 3-Regime PTLC Partition & Computational Reductions
+
+### 2.1 Exhaustive 3-Regime `bark`-Compatible PTLC Partition & Strict BIP-340 Keypath Adaptor ([`PtlcBridge.lean`](../lean/ArkPrivacyLean/PtlcBridge.lean))
+- **`ptlc_three_regime_timelock_partition`:** Models the real `bark`-compatible 3-leaf policy with BIP-65 exact finality (`Leaf 1` `CLTV(expiryHeight)` with `0 CSV`: `max (expiryHeight + 1) confHeight`; `Leaf 2` `CLTV + CSV(exitDelta)`: `max (expiryHeight + 1) (confHeight + exitDelta)`; `Leaf 3` `CSV(claimExitDelta)`: `confHeight + claimExitDelta`; enclosing Ark batch sweep: `batchExpiryHeight + 1`). Whenever `12 ≤ claimExitDelta`, `claimExitDelta + 12 ≤ exitDelta`, `claimExitDelta + 12 < expiryHeight`, and `expiryHeight + exitDelta < batchExpiryHeight`, exhaustively partitions EVERY `confHeight : Nat` into 3 non-empty regimes:
+  1. **Regime 1 (`confHeight + claimExitDelta ≤ expiryHeight`):** Leaf 3 unlocks strictly before Leaf 1, Leaf 2, and the enclosing Ark batch sweep, giving Gateway an exclusive claim window `[confHeight + claimExitDelta, expiryHeight]`.
+  2. **Regime 2 (`confHeight + claimExitDelta = expiryHeight + 1`):** Exact mempool race tie `leaf1 = leaf3 = expiryHeight + 1`.
+  3. **Regime 3 (`expiryHeight + 2 ≤ confHeight + claimExitDelta`, covering BOTH the pre-expiry dead-zone `confHeight ≤ expiryHeight` AND all post-expiry `expiryHeight < confHeight`):** Leaf 1 strictly beats Leaf 3 and Leaf 2 (eliminating post-expiry off-chain refund theft).
+- **`ptlc_gateway_ln_cltv_margin_safe`:** Proves that if Gateway enforces `lnCltvExpiry + treeConfirmMargin + claimExitDelta ≤ expiryHeight`, any unilateral VTXO tree exit confirming at `confHeight ≤ lnCltvExpiry + treeConfirmMargin` lands strictly inside Regime 1.
+- **`ptlc_leaf1_with_csv_enables_post_expiry_theft`:** Contrast proof establishing why adding `CSV(exitDelta)` to Leaf 1 lets Leaf 3 beat Leaf 1 even after `expiryHeight`.
+- **`ParitySign.unique` & `ptlc_3of3_presigned_keypath_adaptor_complete_verifies`:** `Bip340CurveSpec` enforces `evenY_xor_neg` (unique parity sign on non-identity points), explicit non-identity hypotheses (`R_eff + T_ark ≠ O`, `Q ≠ O`, `tArk ≠ 0`), even-`y` parity predicates binding `(gAgg, gOut, b)`, and explicit challenge binding (`e = chalFn R_x Q_x msg`).
+
+### 2.2 Computational Security Reductions & Non-Vacuous PQ Ceilings (6 Core Modules, 53 Audited Theorems)
+1. **[`GameHopping.lean`](../lean/ArkPrivacyLean/GameHopping.lean) (5 theorems):** Exact finite-sample-space discrete probability (`countTrue`, `advNum`), triangle inequality, bijection invariance, and constructive ElGamal IND-CPA $\le$ DDH (`elgamal_indcpa_le_ddh`).
+2. **[`ForkingLemma.lean`](../lean/ArkPrivacyLean/ForkingLemma.lean) (9 theorems):** Exact `Nat` finite Cauchy–Schwarz, single- and multi-query **fixed-statement** Bellare–Neven ROM Forking Lemmas, Schnorr extraction, and 9-equation `HonestIssue` issuer-key extraction (`honest_issue_rom_extraction_bound`). *(Upgraded for generic adaptive Σ-protocols and Schnorr in `lean-vcv/`; concrete instantiations for `Show`, `BlindReq`, `OutEq`, and `Balance` remain open.)*
+3. **[`CollisionReduction.lean`](../lean/ArkPrivacyLean/CollisionReduction.lean) (6 theorems):** Constructive (zero `Classical.choice`) Merkle collision extractor, depth-10 PQ voucher Merkle-root reduction to same-IV FIPS 180-4 SHA-256 compression collisions, and 4-way cross-domain IV disjointness (`pq_4way_cross_domain_disjoint`, zero axioms).
+4. **[`IpaExtraction.lean`](../lean/ArkPrivacyLean/IpaExtraction.lean) (6 theorems):** Explicit $3 \times 3$ Laurent–Vandermonde inversion, 1-step 4-branch dichotomy, and full inductive $k$-round tree extraction (`k = 6, 7, 8`). *(Paired with VCV-io Vector-Pedersen binding in `lean-vcv/`; the middle `(x, y, z)` forking bridge connecting `VectorPedersen` to `BulletproofSoundness.lean` remains open.)*
+5. **[`CmzAgmUnforgeability.lean`](../lean/ArkPrivacyLean/CmzAgmUnforgeability.lean) (6 theorems):** Finite univariate/multivariate Schwartz–Zippel lemmas and unconditional sharp degree-3 CMZ14 `MAC_GGM` **static non-adaptive AGM** EUF-CMA bound $\le 3/q$ (`cmz14_agm_euf_cma_bound`, degree-2 $\le 2/q$). *(Models static non-adaptive plain-MAC AGM representation with `hNf = hPt`, not adaptive blind issuance or forged `ShowPresentation` transcripts.)*
+6. **[`WhirSoundnessComposition.lean`](../lean/ArkPrivacyLean/WhirSoundnessComposition.lean) (21 theorems — zero vacuous hypotheses, exact odd-rate ceiling & both WHIR rounds):**
+   - **`whir_stir_query_rounds_joint_grover_100bit`:** Proves that the two STIR query+PoW rounds alone (`queries = [44, 28]`, `pow_bits = [28, 22]`) achieve $\le 2^{-102}$ each ($\le 2^{-101} < 2^{-100}$ combined) under joint QROM Grover halving.
+   - **`whir_f5_sumcheck_qrom_grover_bottleneck`:** Proves exact QROM bottlenecks on the `log_w = 18` KoalaBear $\mathbb{F}_{p^5}$ prototype: 0-PoW degree-5 LogUp-GKR sumcheck Grover cost satisfies $\sqrt{|\mathbb{F}_{p^5}| / 5} < 2^{77}$, and CMS19/DFMS19 QROM state-restoration error over true `totalFieldNum = 270,809` (`1-in/1-chg/depth-10` shape, zero Round-0 OODs) satisfies `> 2^{-137}` classically and `> 2^{-69}` in QROM (while Theorem 4 proves `< 2^{-136}` upper bound).
+   - **`bciks20_f5_vs_f6_vs_f7_vs_f9_domain_ceiling`:** Using conservative ceiling `2^(2*domainLog2 + (3*invRateLog2 + 1)/2)` across BOTH Round 0 (`26, 8` → `2^64`) AND Round 1 (`25, 13` → `2^70` covering `2^{69.5}`): $\mathbb{F}_{p^5}$ R1 $> 2^{-85}$, $\mathbb{F}_{p^6}$ R1 $\in (2^{-116}, 2^{-115})$, $\mathbb{F}_{p^7}$ R0 $< 2^{-152}$ & R1 $< 2^{-146}$ (both $< 2^{-131}$), and $\mathbb{F}_{p^9}$ R0 $< 2^{-214}$ & R1 $< 2^{-208}$ (both $< 2^{-204}$ on the bare leading term; with `18`-bit $\eta^{-3}$ slack, `≤ 2^{-204}` classical requires $\mathbb{F}_{p^{10}}$).
+   - **`bciks20_with_eta_slack_f7_vs_f8`:** Explicitly models BCIKS20 Johnson slack (`slackBits = 18` for $\eta^{-3}$, R1 num `2^88`): proves $\mathbb{F}_{p^7}$ is borderline (`∈ (2^{-129}, 2^{-128})`, strictly $> 2^{-131}$), whereas $\mathbb{F}_{p^8}$ achieves R0+slack $< 2^{-165}$, R1+slack $< 2^{-159}$, and sum $< 2^{-158} < 2^{-130}$.
+   - **`sha256_bht_quantum_collision_bound`:** Proves $2^{256} < (2^{86})^3$, establishing the $< 86$-bit BHT quantum collision ceiling on 256-bit SHA-256 Merkle digests.
+   - **`whir_cl128_classical_field_and_query_bound` & `whir_cl128_f7_classical_soundness_unconditional`:** Require BOTH Round 0 (`26, 8`) AND Round 1 (`25, 13`) `DomainBciksProximityBound` (summing to $\le 2^{-130}$), discharging both unconditionally on $\mathbb{F}_{p^7}$ (without $\eta^{-3}$ slack; $\mathbb{F}_{p^8}$ with `slackBits = 18`).
+
+---
+
+## 3. Unconditional Kernel-Checked Primality, Framing, Wide Bias & Non-Vacuity
+
+### 3.1 Unconditional Kernel-Checked Primality (`P521OrderPrimeCert.lean` + `LucasPrimality.lean`)
+
+Pure-Lean `powModGo` + `lucasOk` (Lucas $n - 1$ converse, `prime_of_lucasOk`), Euclid's lemma (`isPrime_dvd_mul`), and pure-Lean Lucas–Lehmer (`lucasLehmerOk`, `prime_of_lucasLehmerOk`) checked inside Lean's kernel via `decide +kernel`:
+
+| Constant | Bits | Certificate Method | Theorem / Instance | Axioms |
+|---|---:|---|---|---|
+| `KOALA_P` (`2^31 - 2^24 + 1`) | 31 | Lucas (`2^24 * 127`) | `koala_p_prime` | `[propext, Quot.sound]` |
+| `SECP_N` (`secp256k1` order) | 256 | 13-node Pratt/Lucas tree (max leaf `28,181`) | `secp_n_prime`, `instance instPrimeSecpN : PrimeOrder SECP_N` | `[propext, Quot.sound]` |
+| `SECP_P` (`2^256 - 2^32 - 977`) | 256 | 11-node Pratt/Lucas tree | `secp_p_prime` | `[propext, Quot.sound]` |
+| `P521_P` (`2^521 - 1`) | 521 | Lucas–Lehmer (519 squarings) | `p521_p_prime` | `[propext, Classical.choice, Quot.sound]` |
+| **`P521_N` (NIST P-521 order)** | **521** | **Complete 63-node Pratt/Lucas tree (`P521OrderPrimeCert.lean`, ~1.5 s)** | **`p521_n_prime`, `instance instPrimeP521N : PrimeOrder P521_N`** | **`[propext, Quot.sound]`** |
+
+Both `instPrimeSecpN` and `instPrimeP521N` discharge `[PrimeOrder SECP_N]` and `[PrimeOrder P521_N]` **unconditionally** across every concrete `secp256k1_*` and `p521_*` theorem in `LucasPrimality.lean`, `ZeroKnowledgeSimulation.lean`, `CompositionSecurity.lean`, and `ToyNonVacuity.lean` — and `P521OrderPrimeCert.lean` bridges directly into Mathlib's `Fact (Nat.Prime ArkPrivacy.P521_N)` inside `lean-vcv/`.
+
+### 3.2 Transcript Framing, Wide Scalar Bias, P-521 Packed66 & Toy Non-Vacuity
+- **[`TranscriptFraming.lean`](../lean/ArkPrivacyLean/TranscriptFraming.lean) (7 theorems):** Proves `U64_BE` length-prefixed transcript framing injectivity (`frames_inj`, `domain_inj`, `query_inj`), XOF output-length domain disjointness (`barkShield_xof_outlen_disjoint`, matching `framed_xof_sha256`), and zero-axiom pairwise distinctness across all 33 normative Bark-Shield domain tags (`barkShield_domain_registry_pairwise_distinct`, `[]`).
+- **[`WideScalarBias.lean`](../lean/ArkPrivacyLean/WideScalarBias.lean) (9 theorems):** Proves exact total-variation bias (`wide_tv_exact`, `curve_wide_draw_tv_bounds`, `[]`): naive 66-byte (`528`-bit) wide reduction mod `P521_N` has `TV > 1/8` (`≈ 2^{-2.86}`), 521-bit masked draw has `TV < 2^{-261}`, and `98`-byte (`784`-bit) wide reduction has `TV < 2^{-262}` (matching `P521Scalar::hash_to_scalar_framed` over `framed_xof_sha256`). Also proves the **7-spare-bit malleability trap** (`p521_seven_spare_bits_127_malleable_multiples`: `s + k * P521_N < 2^528` for all `1 <= k <= 127`), strict `< P521_N` uniqueness (`p521_strict_canonical_scalar_unique`), packed 66-byte `[y000000x]` canonical roundtrip & reserved-bit rejection (`p521_pack66_roundtrip`, `p521_unpack66_rejects_reserved_bits`, `p521_pack66_inj`), and parity-free P-521 adaptor completeness/extraction (`p521_packed_adaptor_complete_and_extract`, zero x-only parity accumulators).
+- **[`ToyNonVacuity.lean`](../lean/ArkPrivacyLean/ToyNonVacuity.lean) (6 theorems):** Constructs concrete `ToyGroup q := Scalar q` with `PrimeGroup (ToyGroup q)` over both `SECP_N` and `P521_N`, demonstrating that the hypotheses of `kvacShow_full_issuer_unlinkability_perfect`, `ws_ark_end_to_end_privacy_composed`, `ptlc_three_regime_timelock_partition`, and `p521_packed_adaptor_complete_and_extract` are simultaneously satisfiable (non-vacuous).
+
+---
+
+## 4. Split VCV-io Adaptive ROM Security Workspace ([`lean-vcv/`](../lean-vcv/))
+
+Built on Lean `v4.36.0` + `VCVio` + Mathlib in a separate workspace (`lean-vcv/lakefile.toml` references `srcDir = "../lean"` so `lean/` stays zero-Mathlib and `< 2 s`):
+
+| Module | Declarations | Mechanized VCV-io Theorem Scope |
+|---|---:|---|
+| [`BarkShieldVcv/Core/Oracle.lean`](../lean-vcv/BarkShieldVcv/Core/Oracle.lean) | **2** | CALLA `Core/Oracle.lean` `game_liftComp` reduction wrapper + `framed_ro_domain_disjoint` bridged directly from `ArkPrivacy.TranscriptFraming.domain_inj` |
+| [`BarkShieldVcv/TwoRoleOracle.lean`](../lean-vcv/BarkShieldVcv/TwoRoleOracle.lean) | **2** | `Roasbeef/libp521` two-role split-vs-shared ROM equivalence (`two_role_split_eq_shared`, `two_role_split_output_eq_shared` via `map_run_simulateQ_add_parallelStateT_randomOracle`) |
+| [`BarkShieldVcv/AdaptiveSchnorrAndAdaptor.lean`](../lean-vcv/BarkShieldVcv/AdaptiveSchnorrAndAdaptor.lean) | **6** | Pure-Lean `P521OrderPrimeCert.p521_n_prime` $\to$ Mathlib `Fact (Nat.Prime ArkPrivacy.P521_N)`, full **adaptive Pointcheval–Stern ROM EUF-CMA** (`barkShield_schnorr_adaptive_euf_cma` generic & `p521_schnorr_adaptive_euf_cma` on `ZMod P521_N` with tight `1/|F|` full-point packed66 predictability), and **zero-loss VCV-io adaptor pre-signature completion $\le$ DLog** (`adaptor_extract_exact`, `adaptor_complete_le_dlog`) |
+| [`BarkShieldVcv/PedersenAndBulletproofBridge.lean`](../lean-vcv/BarkShieldVcv/PedersenAndBulletproofBridge.lean) | **5** | Measure-theoretic `VectorPedersen` perfect hiding (`vector_pedersen_perfect_hiding`), computational binding $\le$ DLog + `1/|F|` for `BP51` (`64` slots) and `AggBP51 m = 4` (`256` slots), GGM binding bound `((q + 258).choose 2 + 1) / |F|`, and generic **adaptive Fiat–Shamir Σ-protocol ROM extraction** (`barkShield_sigma_adaptive_fs_bound`) |
+| [`BarkShieldVcv/Audit.lean`](../lean-vcv/BarkShieldVcv/Audit.lean) | **Gate** | `#print axioms` + compile-time `run_cmd ArkPrivacy.AxiomAudit.assertStandardAxioms` across all **15 declarations** (`0` warnings, `0` `sorryAx`, `0` `Lean.ofReduceBool`) |
+
+---
+
+## 5. Exact Zero-Knowledge, Composition & Scoped Rust Refinement
+
+### 5.1 Exact Zero-Knowledge & Full CMZ14 Issuer-Unlinkability ([`ZeroKnowledgeSimulation.lean`](../lean/ArkPrivacyLean/ZeroKnowledgeSimulation.lean))
+Defines exact zero-statistical-distance indistinguishability (`exactDistEq`, implying `Games.advNum = 0` for every unbounded distinguisher) with sequential and adaptive composition (`exactDistEq_prod`, `exactDistEq_bind`, `exactDistEq_flatMap`):
+- **Full CMZ14 Presentation Blindness & Joint Issuer-Unlinkability:** `kvacShow_presentation_blindness_perfect`, `kvacShow_full_issuer_unlinkability_perfect`, `kvacShow_full_issuer_unlinkability_two_creds`, `secp256k1_kvacShow_full_issuer_unlinkability_perfect`, and unconditional `p521_kvacShow_full_issuer_unlinkability_perfect` — quantifies over uniform `t ∈ Z_q*` (`uBar ≠ O`) and `(z1, z2, r, rho) ∈ Z_q^4` and composes with the 5-equation Schnorr SHVZK simulator, proving that the **entire joint `(pres, ann, chal, resp)` view** has zero statistical distance from a simulator given **only `(sk, nf)`** (fixed-`chal` SHVZK; lifting to Fiat–Shamir NIZK requires ROM programming, and Rust's nonzero sampling over `Z_q*` differs by $O(1/q) \approx 2^{-256}$).
+- **Anti-DoS `reveal_m1 = true` 5-Equation SHVZK (`kvac.rs:927-958`):** `kvacShowRevealM1Sim_verifies`, `kvacShowRevealM1Sim_verifies_eqs`, `kvacShow_revealM1_shvzk_perfect`, `secp256k1_kvacShow_revealM1_shvzk_perfect`, and unconditional `p521_kvacShow_revealM1_shvzk_perfect`.
+- **5-Equation Blinded `Show`, 9-Equation `HonestIssue`, Schnorr, PTLC & Bulletproofs SHVZK:** `kvacShow_5eq_shvzk_perfect`, `honestIssue_shvzk_perfect`, `schnorr_shvzk_perfect`, `ptlc_presig_shvzk_perfect`, `bulletproof_poly_transcript_shvzk_perfect`.
+- **Conditional WHIR-STARK / CFS17 Linear Mask-Oracle HVZK:** `whir_hvzk_mask_perfect_hiding`, `whir_full_rank_mask_perfect_hiding`, `whir_koala_hvzk_mask_perfect_hiding`, `whir_koala_ext5_hvzk_mask_perfect_hiding`, `whir_cfs17_mask_perfect_hiding`, `whir_cfs17_witness_indistinguishable`. *(Conditional on an independent uniform / full-rank linear mask `M`; `spartan_whir.rs`'s `log_w = 18` subcube layout is validated empirically across 16 trials matching `whir_prove_chained`'s exact structured Round-`r` weights.)*
+
+### 5.2 Modular Composition & Attack Barriers ([`CompositionSecurity.lean`](../lean/ArkPrivacyLean/CompositionSecurity.lean))
+- **Game-Hopping Toolkit & Multi-Instance DDH Hybrid:** `shoup_difference_lemma`, `hybrid_chain_triangle`, `hybrid_chain_games`, `bad_event_union_bound`, `multi_elgamal_indcpa_le_ddh`.
+- **Bellare–Neven Pillar-2 Soundness & Coupled Rational Union Bounds:** `honest_issue_cheating_soundness_bound` proves directly from `Forking.honest_issue_rom_extraction_bound` that on any false `HonestIssue` statement, `extractedHonestIssueForksCount = 0`, forcing `totalAccQ ≤ Qhi * Rhi` and `totalAccQ / (Rhi * Hhi) ≤ Qhi / Hhi`. `ws_ark_classical_soundness_composed`, `secp256k1_ws_ark_classical_soundness_composed`, and unconditional **`p521_ws_ark_classical_soundness_composed`** compose this into `Pr[roundBreak] ≤ 3T/q + N·ε_DLog + Qhi/Hhi` (with `badSafety = 0` proved from Pillar 4); `ws_ark_pq_soundness_composed` wires strictly to the honest WHIR/BHT theorems. *(Modular union-bound composition over specified event-cover hypotheses, not monolithic UC.)*
+- **Non-Tautological Per-Output Indexed Ark→LN Privacy & Sybil Bound:** `ws_ark_end_to_end_privacy_composed` uses per-output indexed `connectorUnlockViewIndexed : Fin N → Option (Nat × Bool)` driven by `Session.UniformConnectorUnlock` (+ contrast `connectorUnlockViewIndexed_nonuniform_leaks`), plus `sybil_stuffing_anonymity_bound`. *(Models the 4-component view `(ElGamal CtVec, Pedersen, T_ark + y*G, connectorUnlockViewIndexed)`; full transcript-level UC composition remains future work.)*
+- **Fiat–Shamir "Frozen Heart", BLLOR21 ROS & Wagner $k$-Tree Bounds:** `frozen_heart_omission_enables_forgery`, `domain_separated_transcript_injective`, `ros_parallel_attack_solvable`, `bllor21_polytime_threshold_exact`, and `wagner_ktree_breaks_16_concurrent_sessions` ($16 \cdot 2^{52} = 2^{56} \ll 2^{128}$ at $\ell = 16$).
+
+---
+
+## 6. Active Scoped Rust-to-Lean Implementation Refinement
+
+1. **Isolated Safe-Rust Core ([`rust/ark-shield-verified-core/src/lib.rs`](../rust/ark-shield-verified-core/src/lib.rs)):** Strictly `#![no_std]`, `#![forbid(unsafe_code)]`, zero external crates (`quarantine`, `wal`, `connector_gate`, `koala_gadgets`, `wire_framing`), **actively delegated to as single source of truth** by `ark-shield-core`.
+2. **Concrete Forward-Simulation Proofs ([`lean/ArkPrivacyLean/RustRefinement.lean`](../lean/ArkPrivacyLean/RustRefinement.lean)):** 9 audited theorems (`rust_nonce_wal_refines_abstract_safety`, `rust_shrincs_wal_refines_abstract_safety`, `rust_connector_gate_refines_abstract_safety`, `rust_canonical_denoms_exact_conservation` on 19 denominations up to 5 BTC, `rust_pr1_stock_refresh_exact_conservation_and_bounds` proving exact conservation + output-count + `>= 330 sat` non-dust bounds for ALL `UInt64` amounts, `rust_koala_limb_refines_exact_conservation` & `rust_koala_limb_no_overflow_8in_8out` on `(24-bit lo, 27-bit hi)` limbs, `rust_merkle_cond_swap_refines_exact`, `rust_wire_header_bounds_safe`).
+3. **Executable Differential Equivalence ([`lean/RefinementOracle.lean`](../lean/RefinementOracle.lean) + [`tests/lean_refinement_diff.rs`](../rust/ark-shield-core/tests/lean_refinement_diff.rs)):** Compiles `RustRefinement.lean` into a native Lean 4 binary (`lean/.lake/build/bin/refinement_oracle`) and verifies **17,500 / 17,500 bit-exact matches (0 mismatches)** across all 14 command families (including `PR1_REFRESH`).
+
+---
+
+## 7. Explicit Assumptions & Remaining Trust Boundaries
+
+| Boundary | Current Status | What Would Close It Further |
+|---|---|---|
+| **NIST `P521_N` Primality** | **CLOSED (Unconditional)** — 63-node pure-Lean Pratt/Lucas certificate in `P521OrderPrimeCert.lean` (`p521_n_prime`, `instPrimeP521N : PrimeOrder P521_N`, `[propext, Quot.sound]`, ~1.5 s) + `Fact (Nat.Prime P521_N)` in `lean-vcv/` | Closed — zero remaining assumption |
+| **Adaptive Schnorr, Adaptor DLog, Two-Role ROM & Vector-Pedersen Binding** | **CLOSED in `lean-vcv/`** — adaptive Pointcheval–Stern EUF-CMA (generic & concrete `ZMod P521_N`), zero-loss VCV-io adaptor completion $\le$ DLog, two-role split-vs-shared ROM, framed RO domain disjointness, `BP51` (`64`) / `AggBP51` (`256`) Vector-Pedersen binding $\le$ DLog + `1/|F|` & GGM, and generic adaptive Σ-protocol Fiat–Shamir ROM bound | Instantiate adaptive Σ-protocol bound on `Show`/`BlindReq`/`OutEq`/`Balance` and extend to concurrent 2-nonce MuSig2 |
+| **Remaining Idealized & Modular Reductions** | Static non-adaptive plain-MAC AGM (`CmzAgmUnforgeability`), unbridged middle `(x, y, z)` Bulletproofs fork (`VectorPedersen` ↔ `IpaExtraction` ↔ `BulletproofSoundness`), single-party Schnorr vs. concurrent 2-nonce MuSig2, and modular union-bound / 4-component view hybrids (`CompositionSecurity`) | Adaptive CMZ14 AGM/ROM blind issuance, full Bulletproofs `(x, y, z)` bridge, concurrent MuSig2 adaptive EUF-CMA, and monolithic UC transcript composition (tracked in [`PROOF_GRAPH.md`](./PROOF_GRAPH.md)) |
+| **Stage-3 WHIR / BCIKS20 / BHT QROM Ceiling** | `DomainBciksProximityBound` covers BOTH Round 0 (`2^64`) and Round 1 (`2^70`), proving `Cl128` proximity impossible on $\mathbb{F}_{p^5}/\mathbb{F}_{p^6}$, unconditional on $\mathbb{F}_{p^7}$ without slack, and `< 2^{-158}` on $\mathbb{F}_{p^8}$ with `18`-bit $\eta^{-3}$ slack; `whir_f5_sumcheck_qrom_grover_bottleneck` & `sha256_bht_quantum_collision_bound` prove exact `< 77`-bit / `> 2^{-69}` / `< 86`-bit QROM ceilings on the current prototype | Upgrade Stage-3 research prover to $\ge \mathbb{F}_{p^8}$ (`Cl128` w/ slack) or $\ge \mathbb{F}_{p^9}$–$\mathbb{F}_{p^{10}}$ (with `18`-bit $\eta^{-3}$ slack) + SHA-384 + `n >= 24` SHRINCS (true 100-bit QROM) and formalize BCIKS20 in Lean 4 |
+| **Stage-3 WHIR Subcube Mask Rank** | `whir_koala_ext5_hvzk_mask_perfect_hiding` is conditional on a full-rank/independent mask; `subcube_blind_start` is checked empirically across 16 trials matching `whir_prove_chained`'s exact structured weights including `extra_sparse` (`865/1024`, `613/1024`, `443/1024`) | Replace structured subcube blinding with an algebraically proved MDS mask oracle |
+| **Heavy Crypto Crates & Constant-Time Execution** | Hand-transcribed Lean refinement + 17,500 compiled-oracle checks (14 command families) cover `ark-shield-verified-core`; `kvac.rs`, `bulletproof.rs`, `ptlc.rs`, and `whir_stark/*` are variable-time reference code audited & tested (23 audit regressions, 10 red-team tests, Python cross-verifier with 36 negative checks) rather than MIR-extracted | Automated Charon/Aeneas MIR extraction + constant-time `k256` / `secp256k1-zkp` FFI + `libsecp256k1` in production `bark` + `bitcoind -regtest` `submitpackage` CI + Bitcoin L1 consensus formalization |

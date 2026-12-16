@@ -1,0 +1,340 @@
+name: Bark-Shield Verification CI
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  lean-formal-verification:
+    name: Lean 4 (v4.33.1) Build & Axiom Audit
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Cache elan toolchain & Lake build
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.elan
+            lean/.lake/build
+          key: lean-${{ runner.os }}-${{ hashFiles('lean/lean-toolchain', 'lean/lakefile.lean', 'lean/lake-manifest.json') }}
+          restore-keys: |
+            lean-${{ runner.os }}-
+
+      - name: Install elan & Lean 4 toolchain
+        run: |
+          if ! command -v elan >/dev/null 2>&1; then
+            curl -sSfL https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh \
+              | sh -s -- -y --default-toolchain none
+          fi
+          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+          export PATH="$HOME/.elan/bin:$PATH"
+          TOOLCHAIN="$(tr -d '[:space:]' < lean/lean-toolchain)"
+          elan toolchain install "$TOOLCHAIN"
+          (cd lean && lean --version)
+
+      - name: Build Lean 4 proofs, native oracle & audit 250 theorems
+        working-directory: lean
+        run: |
+          lake build
+          lake build refinement_oracle
+          AXIOM_OUT="$(lake env lean -DwarningAsError=true ArkPrivacyLean/AxiomCheck.lean 2>&1)"
+          printf "%s\n" "$AXIOM_OUT"
+          AXIOM_OUT="$AXIOM_OUT" python3 - <<'PYEOF'
+          import os, re, sys
+          text = os.environ["AXIOM_OUT"]
+          if re.search(r"\b(sorryAx|Lean\.ofReduceBool|Lean\.trustCompiler|native_decide)\b", text):
+              print("Forbidden Lean axiom detected!", file=sys.stderr)
+              sys.exit(1)
+          if re.search(r"^(?:error|warning):", text, re.M):
+              print("Compiler error or warning detected!", file=sys.stderr)
+              sys.exit(1)
+          entries = re.findall(
+              r"'([^']+)' (?:depends on axioms: \[([^\]]+)\]|(does not depend on any axioms))",
+              text,
+              re.S,
+          )
+          allowed = {"propext", "Classical.choice", "Quot.sound"}
+          bad = [
+              (n, sorted({a.strip() for a in axs.split(",") if a.strip()} - allowed))
+              for n, axs, _ in entries
+              if axs and ({a.strip() for a in axs.split(",") if a.strip()} - allowed)
+          ]
+          assert len(entries) == 250 and not bad, (len(entries), bad)
+          print(f"Lean 4 axiom audit passed ({len(entries)}/250 theorems clean).")
+          PYEOF
+
+      - name: Upload compiled Lean 4 refinement oracle
+        uses: actions/upload-artifact@v4
+        with:
+          name: refinement-oracle
+          path: lean/.lake/build/bin/refinement_oracle
+          retention-days: 1
+
+  rust-release-suite:
+    name: Rust (-D warnings) Release Test, Fuzz & Chaos Suite
+    runs-on: ubuntu-latest
+    env:
+      RUSTFLAGS: "-D warnings"
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Rust stable toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo registry & build target
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            rust/ark-shield-core/target
+          key: cargo-${{ runner.os }}-${{ hashFiles('rust/ark-shield-core/Cargo.lock') }}
+          restore-keys: |
+            cargo-${{ runner.os }}-
+
+      - name: Test standalone #![no_std] ark-shield-verified-core
+        working-directory: rust/ark-shield-verified-core
+        run: cargo test --release
+
+      - name: Check & test minimal secp256k1-only (--no-default-features) & all targets with -D warnings
+        working-directory: rust/ark-shield-core
+        run: |
+          cargo check --locked --no-default-features --release
+          cargo test --locked --lib --no-default-features --release
+          cargo check --locked --release --all-targets
+
+      - name: Run full release test, audit regression, red-team, 500-user sim, PQ WHIR-STARK & fuzz/chaos suite
+        working-directory: rust/ark-shield-core
+        run: cargo test --locked --release -- --skip lean_refinement_differential_suite_15k
+
+      - name: Re-export canonical test vectors & cross-verify in pure Python 3
+        run: |
+          (cd rust/ark-shield-core && cargo run --locked --release --example export_vectors -- /tmp/ci_test_vectors.json)
+          python3 scripts/verify_vectors.py /tmp/ci_test_vectors.json
+
+      - name: Isolated Stage-3 mobile Peak RAM sanity check
+        working-directory: rust/ark-shield-core
+        run: |
+          cargo build --locked --release --example bench_pq_prover
+          if [ -x /usr/bin/time ]; then
+            /usr/bin/time -v ./target/release/examples/bench_pq_prover 1
+            /usr/bin/time -v ./target/release/examples/bench_pq_prover 2
+          else
+            ./target/release/examples/bench_pq_prover 1
+            ./target/release/examples/bench_pq_prover 2
+          fi
+
+  lean-rust-refinement-diff:
+    name: Rust <-> Lean 4 Executable Differential Refinement (17,500 Cases)
+    needs: lean-formal-verification
+    runs-on: ubuntu-latest
+    env:
+      RUSTFLAGS: "-D warnings"
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Download compiled Lean 4 refinement oracle
+        uses: actions/download-artifact@v4
+        with:
+          name: refinement-oracle
+          path: lean/.lake/build/bin
+
+      - name: Mark oracle executable
+        run: chmod +x lean/.lake/build/bin/refinement_oracle
+
+      - name: Setup Rust stable toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo registry & build target
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            rust/ark-shield-core/target
+          key: cargo-${{ runner.os }}-${{ hashFiles('rust/ark-shield-core/Cargo.lock') }}
+          restore-keys: |
+            cargo-${{ runner.os }}-
+
+      - name: Run 17,500-case Rust <-> Lean 4 differential refinement suite
+        working-directory: rust/ark-shield-core
+        run: cargo test --locked --release --test lean_refinement_diff -- --nocapture
+
+  python-cross-verifier:
+    name: Pure-Python 3 Vector & WHIR-STARK Cross-Verifier
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Python 3.12 (stdlib only, zero pip packages)
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Independently verify spec/test_vectors.json
+        run: python3 scripts/verify_vectors.py spec/test_vectors.json
+
+  repo-hygiene:
+    name: Repository Hygiene & Shell Syntax Gate
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Validate shell script syntax & permissions
+        run: |
+          test -x scripts/verify_all.sh
+          bash -n scripts/verify_all.sh
+
+      - name: Run repository hygiene audit
+        run: |
+          python3 - <<'PYEOF'
+          import json
+          import pathlib
+          import re
+          import subprocess
+          import sys
+
+          root = pathlib.Path(".").resolve()
+          skip_dirs = {"target", ".lake", "refs", "papers", ".git"}
+          allowed_exts = {".rs", ".lean", ".py", ".sh", ".yml", ".yaml", ".toml", ".json", ".md"}
+
+          forbidden = [
+              ("personal Unix home path", re.compile(r"/(?:Users|home)/[A-Za-z0-9._-]+/")),
+              ("personal Windows path", re.compile(r"[A-Za-z]:\\Users\\")),
+              ("local file URL", re.compile("file:" + "///")),
+              ("forbidden LaTeX macro", re.compile("operator" + "name")),
+              ("PEM private key block", re.compile("BEGIN " + r"(?:RSA |EC |OPENSSH )?PRIVATE KEY")),
+              ("stale legacy project identifier", re.compile("bip32-" + "pq-opt", re.IGNORECASE)),
+              ("stale legacy Lean module identifier", re.compile("Bip32" + "PqLean", re.IGNORECASE)),
+          ]
+          rust_src_forbidden = [
+              ("unimplemented Rust stub", re.compile(r"\b(?:to" + r"do|unimple" + r"mented)!\s*\(")),
+          ]
+          hype_terms = [
+              "breakthroughs?", "revolutionary", "game-changing", "super-verification",
+              "super-verified", "crushed", "unbreakable", "blazing", "dramatically",
+              "massive", "shocking", "world-first", "immunized", "slashed", "slashing",
+              "collapsing", "battle-tested", "dead-simple", "rock-solid", "bleeding-edge",
+              "next-gen", "ultra-", "huge", "incredible",
+          ]
+          md_hype_rx = re.compile(
+              r"(?:" + "|".join(
+                  (r"\b" + w) if w.endswith("-") else (r"\b" + w + r"\b")
+                  for w in hype_terms
+              ) + r")",
+              re.IGNORECASE,
+          )
+          md_link_rx = re.compile(r"!?\[[^\]\n]*\]\(([^)\n]+)\)")
+
+          out = subprocess.check_output(["git", "ls-files"], text=True)
+          files = [
+              root / rel
+              for rel in out.splitlines()
+              if (root / rel).is_file()
+              and (root / rel).suffix in allowed_exts
+              and not any(part in skip_dirs for part in (root / rel).parts)
+          ]
+
+          violations = []
+          for p in files:
+              rel = p.relative_to(root)
+              try:
+                  txt = p.read_text(encoding="utf-8")
+              except UnicodeDecodeError:
+                  continue
+              for label, rx in forbidden:
+                  for m in rx.finditer(txt):
+                      ln = txt.count("\n", 0, m.start()) + 1
+                      violations.append(f"{rel}:{ln}: {label} ({m.group(0)!r})")
+              if rel.parts[:3] in {("rust", "ark-shield-core", "src"), ("rust", "ark-shield-verified-core", "src")} and p.suffix == ".rs":
+                  for label, rx in rust_src_forbidden:
+                      for m in rx.finditer(txt):
+                          ln = txt.count("\n", 0, m.start()) + 1
+                          violations.append(f"{rel}:{ln}: {label}")
+              if p.suffix == ".md":
+                  in_fence = False
+                  in_mermaid = False
+                  mermaid_start = 0
+                  mermaid_lines = []
+                  for ln, line in enumerate(txt.splitlines(), 1):
+                      stripped = line.lstrip()
+                      if stripped.startswith("```"):
+                          if not in_fence:
+                              in_fence = True
+                              if stripped.startswith("```mermaid"):
+                                  in_mermaid = True
+                                  mermaid_start = ln + 1
+                                  mermaid_lines = []
+                          else:
+                              if in_mermaid and mermaid_lines and mermaid_lines[0].strip().startswith("flowchart"):
+                                  subgraphs = []
+                                  styled = set()
+                                  for off, raw in enumerate(mermaid_lines):
+                                      s = raw.strip()
+                                      m_sg = re.match(r"^subgraph\s+([A-Za-z0-9_]+)\b", s)
+                                      if m_sg:
+                                          subgraphs.append((m_sg.group(1), mermaid_start + off))
+                                      m_st = re.match(r"^style\s+([A-Za-z0-9_]+)\s+fill:none", s)
+                                      if m_st:
+                                          styled.add(m_st.group(1))
+                                      for lbl in re.findall(r'\["([^"]*)"\]', s):
+                                          if any(ch in lbl for ch in ("`", "|")):
+                                              violations.append(f"{rel}:{mermaid_start + off}: Mermaid label contains backtick or pipe ({lbl!r})")
+                                  for sg, sg_ln in subgraphs:
+                                      if sg not in styled:
+                                          violations.append(f"{rel}:{sg_ln}: Mermaid subgraph '{sg}' missing neutral frame 'style {sg} fill:none,stroke:#868e96'")
+                              in_fence = False
+                              in_mermaid = False
+                          continue
+                      if in_mermaid:
+                          mermaid_lines.append(line)
+                      for m in md_hype_rx.finditer(line):
+                          violations.append(f"{rel}:{ln}: hype word ({m.group(0)!r})")
+                      if not in_fence:
+                          for m in md_link_rx.finditer(line):
+                              raw_target = m.group(1).strip()
+                              if raw_target.startswith("<") and raw_target.endswith(">"):
+                                  raw_target = raw_target[1:-1].strip()
+                              if raw_target.startswith(("http://", "https://", "mailto:", "#")):
+                                  continue
+                              path_part = raw_target.split("#", 1)[0].strip()
+                              if not path_part:
+                                  continue
+                              resolved = (p.parent / path_part).resolve()
+                              try:
+                                  resolved.relative_to(root)
+                              except ValueError:
+                                  violations.append(f"{rel}:{ln}: link escapes repo root ({raw_target!r})")
+                                  continue
+                              if not resolved.exists():
+                                  violations.append(f"{rel}:{ln}: broken local markdown link ({raw_target!r})")
+
+          with (root / "spec" / "test_vectors.json").open("r", encoding="utf-8") as fh:
+              json.load(fh)
+
+          if violations:
+              for v in violations:
+                  print(f"HYGIENE VIOLATION: {v}", file=sys.stderr)
+              sys.exit(1)
+          print(f"Repository hygiene clean across {len(files)} tracked source/doc files.")
+          PYEOF

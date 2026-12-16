@@ -1,0 +1,1279 @@
+#![allow(dead_code, unused_imports, clippy::all)]
+//! Real End-to-End WHIR Multilinear Polynomial Commitment Scheme (`ePrint 2024/1586`):
+//! - KoalaBear `F_p` (`p = 2^31 - 2^24 + 1`) + irreducible `F_{p^5} = F_p[X]/(X^5 + X^2 - 1)`
+//! - Parallel 18-core DIF Bit-Reversed Radix-2 NTT (zero bit-reversal shuffle!)
+//! - 18-core ARMv8 `FEAT_SHA256` Octopus Merged Merkle Trees + PoW Grinding
+//! - Degree-2 compressed sumcheck `(g(0), g(2))` + tight 31-bit/155-bit field packing
+//! - Complete binary serialization -> independent byte-level verifier -> 6 adversarial forgery tests!
+
+use super::koala::{
+    bit_reverse, build_twiddles_mont, eval_bitrev_coset_fp, eval_bitrev_coset_fp5, fold_bitrev_coset,
+    ntt_dif_fp5_shifted_into, ntt_dif_fp5_shifted_serial, ntt_dif_fp_shifted_into,
+    ntt_dif_fp_shifted_serial, pack_fp5_slice, pack_fp_slice, unpack_fp5_slice, unpack_fp_slice,
+    Fp, Fp5, KOALA_W,
+};
+use super::octopus_merkle::{hash_leaf_hw, verify_octopus, OctopusMerkleTree};
+use super::rng::zeroize_fp5;
+use super::transcript::Transcript;
+use std::thread;
+use std::time::Instant;
+
+#[derive(Clone, Debug)]
+pub struct WhirConfig {
+    pub name: &'static str,
+    pub num_vars: u32,
+    pub digest_bytes: usize,
+    pub ood_samples: usize,
+    /// Folding schedule `[k_0, k_1, ..., k_{R-1}]` (total folded vars = sum(k), remaining = final poly vars).
+    pub fold_ks: Vec<u32>,
+    /// Log2 inverse rate for each committed Merkle tree `[r_0, r_1, ..., r_{R-1}]` (len == fold_ks.len()).
+    pub inv_rate_log2s: Vec<u32>,
+    /// STIR shift queries into each committed Merkle tree `[q_0, q_1, ..., q_{R-1}]` (len == fold_ks.len()).
+    pub queries: Vec<usize>,
+    /// PoW grinding bits per query round `[pow_0, ..., pow_{R-1}]` (len == fold_ks.len()).
+    pub pow_bits: Vec<u32>,
+}
+
+#[derive(Clone, Debug)]
+pub struct WhirBenchResult {
+    pub name: &'static str,
+    pub proof_bytes: usize,
+    pub merkle_bytes: usize,
+    pub leaf_bytes: usize,
+    pub sumcheck_ood_bytes: usize,
+    pub final_poly_bytes: usize,
+    pub commit_ms: f64,
+    pub prove_ms: f64,
+    pub verify_ms: f64,
+    pub verifier_hashes: usize,
+    pub unique_queries_per_round: Vec<usize>,
+    pub siblings_per_round: Vec<usize>,
+}
+
+// ============================================================================
+// Multilinear & Univariate Evaluation Helpers
+// ============================================================================
+
+/// Build table `w[b] = prod_{i=0..m-1} z[i]^{b_i}` of length `2^m`.
+pub(crate) fn build_pow_eq_table(z: &[Fp5]) -> Vec<Fp5> {
+    let m = z.len();
+    let mut w = Vec::with_capacity(1usize << m);
+    w.push(Fp5::ONE);
+    for &zi in z {
+        let cur_len = w.len();
+        for idx in 0..cur_len {
+            let v = w[idx] * zi;
+            w.push(v);
+        }
+    }
+    w
+}
+
+/// Add `scale * pow_eq_table(pow_vec(y, m))` into `w` in-place (parallelized for large `m`).
+pub(crate) fn add_univariate_weight(w: &mut [Fp5], y: Fp5, scale: Fp5) {
+    let m = w.len().trailing_zeros() as usize;
+    let mut pows = Vec::with_capacity(m);
+    let mut cur = y;
+    for _ in 0..m {
+        pows.push(cur);
+        cur = cur.sq();
+    }
+    // Build table starting from `scale`
+    let mut term = Vec::with_capacity(w.len());
+    term.push(scale);
+    for &p in &pows {
+        let len = term.len();
+        for i in 0..len {
+            let v = term[i] * p;
+            term.push(v);
+        }
+    }
+    for (dst, src) in w.iter_mut().zip(term.iter()) {
+        *dst += *src;
+    }
+}
+
+/// Direct multilinear evaluation `f(z) = sum_b coeffs[b] * prod_i z[i]^{b_i}`.
+pub fn eval_multilinear_fp(coeffs: &[Fp], z: &[Fp5]) -> Fp5 {
+    let w = build_pow_eq_table(z);
+    let mut acc = Fp5::ZERO;
+    for (&c, &wi) in coeffs.iter().zip(w.iter()) {
+        acc += wi.scale_fp(c);
+    }
+    acc
+}
+
+pub fn eval_multilinear_fp5(coeffs: &[Fp5], z: &[Fp5]) -> Fp5 {
+    let w = build_pow_eq_table(z);
+    let mut acc = Fp5::ZERO;
+    for (&c, &wi) in coeffs.iter().zip(w.iter()) {
+        acc += c * wi;
+    }
+    acc
+}
+
+/// Evaluate univariate polynomial `hat_f(y) = sum_b coeffs[b] * y^b` via Horner's rule.
+fn eval_univariate_fp5(coeffs: &[Fp5], y: Fp5) -> Fp5 {
+    let mut acc = Fp5::ZERO;
+    for &c in coeffs.iter().rev() {
+        acc = acc * y + c;
+    }
+    acc
+}
+
+/// Exact Lagrange evaluation of degree-2 polynomial `g` at `alpha` from `(g(0), g(1), g(2))`.
+#[inline]
+fn eval_deg2_from_012(g0: Fp5, g1: Fp5, g2: Fp5, alpha: Fp5) -> Fp5 {
+    let one = Fp5::ONE;
+    let two = Fp5::from_fp(Fp::TWO);
+    let inv2 = Fp::INV_TWO;
+    let a_m1 = alpha - one;
+    let a_m2 = alpha - two;
+    let l0 = (a_m1 * a_m2).scale_fp(inv2);
+    let l1 = -(alpha * a_m2);
+    let l2 = (alpha * a_m1).scale_fp(inv2);
+    g0 * l0 + g1 * l1 + g2 * l2
+}
+
+/// Run `k` sumcheck rounds on `(coeffs, weight)`, folding LSB variable each round (18-core parallel for large `half`).
+fn run_sumcheck_rounds(
+    coeffs: &mut Vec<Fp5>,
+    weight: &mut Vec<Fp5>,
+    cur_sum: &mut Fp5,
+    k: u32,
+    transcript: &mut Transcript,
+    sc_polys: &mut Vec<(Fp5, Fp5)>,
+) -> Vec<Fp5> {
+    let mut alphas = Vec::with_capacity(k as usize);
+    let nt = thread::available_parallelism().map(|n| n.get()).unwrap_or(8).min(18);
+    for _ in 0..k {
+        let half = coeffs.len() / 2;
+        let (g0, g1, g2) = if half < 4096 {
+            let (mut g0, mut g1, mut g2) = (Fp5::ZERO, Fp5::ZERO, Fp5::ZERO);
+            for j in 0..half {
+                let c0 = coeffs[2 * j]; let c1 = coeffs[2 * j + 1];
+                let w0 = weight[2 * j]; let w1 = weight[2 * j + 1];
+                g0 += c0 * w0;
+                g1 += c1 * w1;
+                g2 += ((c1 + c1) - c0) * ((w1 + w1) - w0);
+            }
+            (g0, g1, g2)
+        } else {
+            let chunk = (half + nt - 1) / nt;
+            let (cr, wr) = (coeffs.as_slice(), weight.as_slice());
+            thread::scope(|s| {
+                let handles: Vec<_> = (0..nt)
+                    .map(|t| {
+                        let lo = t * chunk;
+                        let hi = ((t + 1) * chunk).min(half);
+                        s.spawn(move || {
+                            let (mut g0, mut g1, mut g2) = (Fp5::ZERO, Fp5::ZERO, Fp5::ZERO);
+                            for j in lo..hi {
+                                let c0 = cr[2 * j]; let c1 = cr[2 * j + 1];
+                                let w0 = wr[2 * j]; let w1 = wr[2 * j + 1];
+                                g0 += c0 * w0;
+                                g1 += c1 * w1;
+                                g2 += ((c1 + c1) - c0) * ((w1 + w1) - w0);
+                            }
+                            (g0, g1, g2)
+                        })
+                    })
+                    .collect();
+                let mut tot = (Fp5::ZERO, Fp5::ZERO, Fp5::ZERO);
+                for h in handles {
+                    let x = h.join().unwrap();
+                    tot.0 += x.0; tot.1 += x.1; tot.2 += x.2;
+                }
+                tot
+            })
+        };
+        debug_assert_eq!(g0 + g1, *cur_sum, "sumcheck round invariant broken!");
+
+        sc_polys.push((g0, g2));
+        transcript.absorb_fp5(0x10, g0);
+        transcript.absorb_fp5(0x11, g2);
+        let alpha = transcript.challenge_fp5();
+        alphas.push(alpha);
+
+        *cur_sum = eval_deg2_from_012(g0, g1, g2, alpha);
+
+        let one_minus_a = Fp5::ONE - alpha;
+        if half < 8192 {
+            let mut next_c = Vec::with_capacity(half);
+            let mut next_w = Vec::with_capacity(half);
+            for j in 0..half {
+                next_c.push(one_minus_a * coeffs[2 * j] + alpha * coeffs[2 * j + 1]);
+                next_w.push(one_minus_a * weight[2 * j] + alpha * weight[2 * j + 1]);
+            }
+            *coeffs = next_c;
+            *weight = next_w;
+        } else {
+            let mut next_c = vec![Fp5::ZERO; half];
+            let mut next_w = vec![Fp5::ZERO; half];
+            let chunk = (half + nt - 1) / nt;
+            let (cr, wr) = (coeffs.as_slice(), weight.as_slice());
+            thread::scope(|s| {
+                for (t, (nc, nw)) in next_c.chunks_mut(chunk).zip(next_w.chunks_mut(chunk)).enumerate() {
+                    let start = t * chunk;
+                    s.spawn(move || {
+                        for off in 0..nc.len() {
+                            let j = start + off;
+                            nc[off] = one_minus_a * cr[2 * j] + alpha * cr[2 * j + 1];
+                            nw[off] = one_minus_a * wr[2 * j] + alpha * wr[2 * j + 1];
+                        }
+                    });
+                }
+            });
+            *coeffs = next_c;
+            *weight = next_w;
+        }
+    }
+    alphas
+}
+
+/// Streaming Sub-Coset Base-Field (`Fp`) WHIR Commitment:
+/// splits each `2^sub_log2` bit-reversed coset into `<= 2^18` (`1 MB` per core) L2-cache-resident sub-cosets:
+///   `bit_reverse((b << chunk_log2) + local, sub_log2) = (bit_reverse(local, chunk_log2) << split_bits) + bit_reverse(b, split_bits)`
+/// and parallelizes across chunks in ONE single `thread::scope` (zero inner barriers, ~18 MB total NTT RAM!).
+fn commit_fp_multicoset_streaming(
+    coeffs: &[Fp],
+    domain_log2: u32,
+    fold_k: u32,
+    digest_bytes: usize,
+) -> OctopusMerkleTree {
+    let coset_sz = 1usize << fold_k;
+    let total_leaves = 1usize << (domain_log2 - fold_k);
+    let n_threads = thread::available_parallelism().map(|x| x.get()).unwrap_or(8);
+
+    let (sub_log2, num_cosets) = if domain_log2 <= 24 {
+        (domain_log2, 1usize)
+    } else {
+        let cb = domain_log2 - 24;
+        assert!(cb <= 6, "max 64 disjoint cosets in KoalaBear");
+        (24u32, 1usize << cb)
+    };
+    let coeffs_log2 = coeffs.len().next_power_of_two().trailing_zeros();
+    let chunk_log2 = sub_log2.min(18).max(coeffs_log2).max(fold_k);
+    let split_bits = sub_log2 - chunk_log2;
+    let num_chunks = 1usize << split_bits;
+    let total_chunks = num_cosets * num_chunks;
+    let chunk_len = 1usize << chunk_log2;
+    let leaves_per_chunk = chunk_len / coset_sz;
+    let w_sub = Fp::two_adic_root(sub_log2);
+
+    let tw_mont = build_twiddles_mont(chunk_log2);
+    let mut nodes = vec![[0u8; 32]; 2 * total_leaves];
+
+    if total_chunks >= 2 {
+        let active_threads = n_threads.min(total_chunks);
+        let chunks_per_thread = (total_chunks + active_threads - 1) / active_threads;
+        let leaves_per_thread = chunks_per_thread * leaves_per_chunk;
+        let tw_ref = &tw_mont;
+        let alpha_cosets: Vec<Fp> = (0..num_cosets)
+            .map(|c| if c == 0 { Fp::ONE } else { Fp(KOALA_W).pow(c as u64) })
+            .collect();
+        let b_shifts: Vec<Fp> = (0..num_chunks)
+            .map(|b| {
+                let b_rev = if split_bits == 0 { 0 } else { bit_reverse(b, split_bits) };
+                w_sub.pow(b_rev as u64)
+            })
+            .collect();
+        let alpha_ref = &alpha_cosets;
+        let b_ref = &b_shifts;
+        thread::scope(|s| {
+            for (t_idx, h_thread) in nodes[total_leaves..]
+                .chunks_mut(leaves_per_thread)
+                .enumerate()
+            {
+                let start_chunk = t_idx * chunks_per_thread;
+                s.spawn(move || {
+                    let mut buf = vec![Fp::ZERO; chunk_len];
+                    let mut packed = Vec::with_capacity((coset_sz * 31 + 7) / 8);
+                    for (local_ch, h_chunk) in h_thread.chunks_exact_mut(leaves_per_chunk).enumerate() {
+                        let global_ch = start_chunk + local_ch;
+                        let c = global_ch / num_chunks;
+                        let b = global_ch % num_chunks;
+                        let shift = alpha_ref[c] * b_ref[b];
+                        ntt_dif_fp_shifted_serial(coeffs, shift, &mut buf, tw_ref);
+                        for (local_i, dst) in h_chunk.iter_mut().enumerate() {
+                            packed.clear();
+                            pack_fp_slice(
+                                &buf[local_i * coset_sz..(local_i + 1) * coset_sz],
+                                &mut packed,
+                            );
+                            *dst = hash_leaf_hw(0x01, &packed);
+                        }
+                    }
+                });
+            }
+        });
+    } else {
+        let mut buf = vec![Fp::ZERO; chunk_len];
+        ntt_dif_fp_shifted_into(coeffs, Fp::ONE, &mut buf, &tw_mont);
+        let h_slice = &mut nodes[total_leaves..2 * total_leaves];
+        let chunk_sz = (leaves_per_chunk + n_threads - 1) / n_threads;
+        let buf_ref = &buf;
+        thread::scope(|s| {
+            for (t_idx, h_chunk) in h_slice.chunks_mut(chunk_sz).enumerate() {
+                let start = t_idx * chunk_sz;
+                s.spawn(move || {
+                    let mut packed = Vec::with_capacity((coset_sz * 31 + 7) / 8);
+                    for (off, dst) in h_chunk.iter_mut().enumerate() {
+                        let local_i = start + off;
+                        packed.clear();
+                        pack_fp_slice(
+                            &buf_ref[local_i * coset_sz..(local_i + 1) * coset_sz],
+                            &mut packed,
+                        );
+                        *dst = hash_leaf_hw(0x01, &packed);
+                    }
+                });
+            }
+        });
+    }
+    drop(tw_mont);
+    OctopusMerkleTree::from_nodes_in_place(nodes, digest_bytes)
+}
+
+/// Streaming Sub-Coset Extension-Field (`Fp5`) WHIR Commitment:
+/// splits each `2^sub_log2` bit-reversed coset into `<= 2^16` (`1.31 MB` per core) L2-cache-resident sub-cosets
+/// and parallelizes across chunks in ONE single `thread::scope` (zero inner barriers, ~23 MB total NTT RAM vs `335 MB`!).
+fn commit_fp5_multicoset_streaming(
+    coeffs: &[Fp5],
+    domain_log2: u32,
+    fold_k: u32,
+    digest_bytes: usize,
+) -> OctopusMerkleTree {
+    let coset_sz = 1usize << fold_k;
+    let total_leaves = 1usize << (domain_log2 - fold_k);
+    let n_threads = thread::available_parallelism().map(|x| x.get()).unwrap_or(8);
+
+    let (sub_log2, num_cosets) = if domain_log2 <= 24 {
+        (domain_log2, 1usize)
+    } else {
+        let cb = domain_log2 - 24;
+        assert!(cb <= 6, "max 64 disjoint cosets in KoalaBear");
+        (24u32, 1usize << cb)
+    };
+    let coeffs_log2 = coeffs.len().next_power_of_two().trailing_zeros();
+    let chunk_log2 = sub_log2.min(16).max(coeffs_log2).max(fold_k);
+    let split_bits = sub_log2 - chunk_log2;
+    let num_chunks = 1usize << split_bits;
+    let total_chunks = num_cosets * num_chunks;
+    let chunk_len = 1usize << chunk_log2;
+    let leaves_per_chunk = chunk_len / coset_sz;
+    let w_sub = Fp::two_adic_root(sub_log2);
+
+    let tw_mont = build_twiddles_mont(chunk_log2);
+    let mut nodes = vec![[0u8; 32]; 2 * total_leaves];
+
+    if total_chunks >= 2 {
+        let active_threads = n_threads.min(total_chunks);
+        let chunks_per_thread = (total_chunks + active_threads - 1) / active_threads;
+        let leaves_per_thread = chunks_per_thread * leaves_per_chunk;
+        let tw_ref = &tw_mont;
+        let alpha_cosets: Vec<Fp> = (0..num_cosets)
+            .map(|c| if c == 0 { Fp::ONE } else { Fp(KOALA_W).pow(c as u64) })
+            .collect();
+        let b_shifts: Vec<Fp> = (0..num_chunks)
+            .map(|b| {
+                let b_rev = if split_bits == 0 { 0 } else { bit_reverse(b, split_bits) };
+                w_sub.pow(b_rev as u64)
+            })
+            .collect();
+        let alpha_ref = &alpha_cosets;
+        let b_ref = &b_shifts;
+        thread::scope(|s| {
+            for (t_idx, h_thread) in nodes[total_leaves..]
+                .chunks_mut(leaves_per_thread)
+                .enumerate()
+            {
+                let start_chunk = t_idx * chunks_per_thread;
+                s.spawn(move || {
+                    let mut buf = vec![Fp5::ZERO; chunk_len];
+                    let mut packed = Vec::with_capacity((coset_sz * 5 * 31 + 7) / 8);
+                    for (local_ch, h_chunk) in h_thread.chunks_exact_mut(leaves_per_chunk).enumerate() {
+                        let global_ch = start_chunk + local_ch;
+                        let c = global_ch / num_chunks;
+                        let b = global_ch % num_chunks;
+                        let shift = alpha_ref[c] * b_ref[b];
+                        ntt_dif_fp5_shifted_serial(coeffs, shift, &mut buf, tw_ref);
+                        for (local_i, dst) in h_chunk.iter_mut().enumerate() {
+                            packed.clear();
+                            pack_fp5_slice(
+                                &buf[local_i * coset_sz..(local_i + 1) * coset_sz],
+                                &mut packed,
+                            );
+                            *dst = hash_leaf_hw(0x02, &packed);
+                        }
+                    }
+                });
+            }
+        });
+    } else {
+        let mut buf = vec![Fp5::ZERO; chunk_len];
+        ntt_dif_fp5_shifted_into(coeffs, Fp::ONE, &mut buf, &tw_mont);
+        let h_slice = &mut nodes[total_leaves..2 * total_leaves];
+        let chunk_sz = (leaves_per_chunk + n_threads - 1) / n_threads;
+        let buf_ref = &buf;
+        thread::scope(|s| {
+            for (t_idx, h_chunk) in h_slice.chunks_mut(chunk_sz).enumerate() {
+                let start = t_idx * chunk_sz;
+                s.spawn(move || {
+                    let mut packed = Vec::with_capacity((coset_sz * 5 * 31 + 7) / 8);
+                    for (off, dst) in h_chunk.iter_mut().enumerate() {
+                        let local_i = start + off;
+                        packed.clear();
+                        pack_fp5_slice(
+                            &buf_ref[local_i * coset_sz..(local_i + 1) * coset_sz],
+                            &mut packed,
+                        );
+                        *dst = hash_leaf_hw(0x02, &packed);
+                    }
+                });
+            }
+        });
+    }
+    drop(tw_mont);
+    OctopusMerkleTree::from_nodes_in_place(nodes, digest_bytes)
+}
+
+/// Parallel on-demand evaluation of ONLY the `<= 30` queried Round-0 `Fp` cosets directly from `coeffs`.
+fn eval_queried_cosets_fp(
+    coeffs: &[Fp],
+    sorted_idx: &[usize],
+    domain_log2: u32,
+    fold_k: u32,
+) -> Vec<Vec<Fp>> {
+    if sorted_idx.len() <= 2 || coeffs.len() < 32768 {
+        return sorted_idx
+            .iter()
+            .map(|&idx| eval_bitrev_coset_fp(coeffs, idx, domain_log2, fold_k))
+            .collect();
+    }
+    let mut out = vec![Vec::new(); sorted_idx.len()];
+    let n_threads = thread::available_parallelism().map(|x| x.get()).unwrap_or(8).min(sorted_idx.len());
+    let chunk = (sorted_idx.len() + n_threads - 1) / n_threads;
+    thread::scope(|s| {
+        for (idx_ch, out_ch) in sorted_idx.chunks(chunk).zip(out.chunks_mut(chunk)) {
+            s.spawn(move || {
+                for (&idx, dst) in idx_ch.iter().zip(out_ch.iter_mut()) {
+                    *dst = eval_bitrev_coset_fp(coeffs, idx, domain_log2, fold_k);
+                }
+            });
+        }
+    });
+    out
+}
+
+/// On-demand evaluation of ONLY the `<= 19` queried Round 1+ `Fp5` cosets directly from `coeffs`.
+fn eval_queried_cosets_fp5(
+    coeffs: &[Fp5],
+    sorted_idx: &[usize],
+    domain_log2: u32,
+    fold_k: u32,
+) -> Vec<Vec<Fp5>> {
+    if sorted_idx.len() <= 2 || coeffs.len() < 4096 {
+        return sorted_idx
+            .iter()
+            .map(|&idx| eval_bitrev_coset_fp5(coeffs, idx, domain_log2, fold_k))
+            .collect();
+    }
+    let mut out = vec![Vec::new(); sorted_idx.len()];
+    let n_threads = thread::available_parallelism().map(|x| x.get()).unwrap_or(8).min(sorted_idx.len());
+    let chunk = (sorted_idx.len() + n_threads - 1) / n_threads;
+    thread::scope(|s| {
+        for (idx_ch, out_ch) in sorted_idx.chunks(chunk).zip(out.chunks_mut(chunk)) {
+            s.spawn(move || {
+                for (&idx, dst) in idx_ch.iter().zip(out_ch.iter_mut()) {
+                    *dst = eval_bitrev_coset_fp5(coeffs, idx, domain_log2, fold_k);
+                }
+            });
+        }
+    });
+    out
+}
+
+// ============================================================================
+// Binary Proof Format & Exact Serialization / Deserialization
+// ============================================================================
+
+struct ProofWriter {
+    buf: Vec<u8>,
+}
+
+impl ProofWriter {
+    fn new() -> Self { Self { buf: Vec::with_capacity(48 * 1024) } }
+    fn push_u32(&mut self, v: u32) { self.buf.extend_from_slice(&v.to_le_bytes()); }
+    fn push_u64(&mut self, v: u64) { self.buf.extend_from_slice(&v.to_le_bytes()); }
+    fn push_bytes(&mut self, b: &[u8]) { self.buf.extend_from_slice(b); }
+    fn push_fp(&mut self, elems: &[Fp]) { pack_fp_slice(elems, &mut self.buf); }
+    fn push_fp5(&mut self, elems: &[Fp5]) { pack_fp5_slice(elems, &mut self.buf); }
+}
+
+struct ProofReader<'a> {
+    buf: &'a [u8],
+    pos: usize,
+}
+
+impl<'a> ProofReader<'a> {
+    fn new(buf: &'a [u8]) -> Self { Self { buf, pos: 0 } }
+    fn read_u32(&mut self) -> Result<u32, &'static str> {
+        let end = self.pos.checked_add(4).ok_or("eof u32")?;
+        if end > self.buf.len() { return Err("eof u32"); }
+        let v = u32::from_le_bytes(self.buf[self.pos..end].try_into().unwrap());
+        self.pos = end;
+        Ok(v)
+    }
+    fn read_u64(&mut self) -> Result<u64, &'static str> {
+        let end = self.pos.checked_add(8).ok_or("eof u64")?;
+        if end > self.buf.len() { return Err("eof u64"); }
+        let v = u64::from_le_bytes(self.buf[self.pos..end].try_into().unwrap());
+        self.pos = end;
+        Ok(v)
+    }
+    fn read_bytes(&mut self, len: usize) -> Result<&'a [u8], &'static str> {
+        let end = self.pos.checked_add(len).ok_or("eof bytes")?;
+        if end > self.buf.len() { return Err("eof bytes"); }
+        let s = &self.buf[self.pos..end];
+        self.pos = end;
+        Ok(s)
+    }
+    fn read_fp(&mut self, count: usize) -> Result<Vec<Fp>, &'static str> {
+        let (v, used) = unpack_fp_slice(&self.buf[self.pos..], count).ok_or("bad packed fp")?;
+        self.pos += used;
+        Ok(v)
+    }
+    fn read_fp5(&mut self, count: usize) -> Result<Vec<Fp5>, &'static str> {
+        let (v, used) = unpack_fp5_slice(&self.buf[self.pos..], count).ok_or("bad packed fp5")?;
+        self.pos += used;
+        Ok(v)
+    }
+    fn ensure_eof(&self) -> Result<(), &'static str> {
+        if self.pos != self.buf.len() { Err("trailing proof bytes") } else { Ok(()) }
+    }
+}
+
+// ============================================================================
+// REAL WHIR PROVER & INDEPENDENT VERIFIER
+// ============================================================================
+
+/// Commit to a base-field multilinear witness polynomial `coeffs` (`len = 2^cfg.num_vars`)
+/// using **streaming multi-coset evaluation** (`64 MB` peak NTT buffer instead of `537 MB`!).
+pub fn whir_commit(
+    cfg: &WhirConfig,
+    coeffs: &[Fp],
+) -> (OctopusMerkleTree, [u8; 32]) {
+    assert_eq!(coeffs.len(), 1usize << cfg.num_vars);
+    let domain_log2 = cfg.num_vars + cfg.inv_rate_log2s[0];
+    let tree0 = commit_fp_multicoset_streaming(coeffs, domain_log2, cfg.fold_ks[0], cfg.digest_bytes);
+    let root0 = tree0.root();
+    (tree0, root0)
+}
+
+/// Validate `WhirConfig` invariants cleanly before verification (zero panics on malformed configs!).
+pub fn validate_whir_config(cfg: &WhirConfig, z_len: usize) -> Result<(), &'static str> {
+    let num_rounds = cfg.fold_ks.len();
+    if num_rounds == 0 {
+        return Err("whir: num_rounds must be >= 1");
+    }
+    if cfg.digest_bytes == 0 || cfg.digest_bytes > 32 {
+        return Err("whir: digest_bytes must be in 1..=32");
+    }
+    if cfg.inv_rate_log2s.len() != num_rounds
+        || cfg.queries.len() != num_rounds
+        || cfg.pow_bits.len() != num_rounds
+    {
+        return Err("whir: config schedule vector lengths must match fold_ks.len()");
+    }
+    if z_len != cfg.num_vars as usize {
+        return Err("whir: z.len() must equal cfg.num_vars");
+    }
+    if cfg.num_vars >= usize::BITS {
+        return Err("whir: num_vars exceeds usize bit width");
+    }
+    let mut total_folded: u32 = 0;
+    let mut cur_vars = cfg.num_vars;
+    for r in 0..num_rounds {
+        let k = cfg.fold_ks[r];
+        if k == 0 || k >= usize::BITS {
+            return Err("whir: fold_k out of bounds");
+        }
+        if cfg.queries[r] == 0 {
+            return Err("whir: queries must be >= 1");
+        }
+        if cfg.pow_bits[r] > 64 {
+            return Err("whir: pow_bits exceeds 64");
+        }
+        let dom_log2 = cur_vars
+            .checked_add(cfg.inv_rate_log2s[r])
+            .ok_or("whir: domain_log2 overflow")?;
+        let height = dom_log2
+            .checked_sub(k)
+            .ok_or("whir: domain_log2 < fold_k")?;
+        if height >= usize::BITS || dom_log2 > 30 {
+            return Err("whir: domain/tree height out of bounds");
+        }
+        total_folded = total_folded
+            .checked_add(k)
+            .ok_or("whir: fold_ks sum overflow")?;
+        cur_vars = cur_vars
+            .checked_sub(k)
+            .ok_or("whir: sum(fold_ks) >= num_vars")?;
+    }
+    if total_folded >= cfg.num_vars {
+        return Err("whir: sum(fold_ks) must be < num_vars");
+    }
+    if cur_vars >= 24 {
+        return Err("whir: final polynomial degree too large");
+    }
+    Ok(())
+}
+
+/// Absorb complete `WhirConfig` parameters into the Fiat-Shamir transcript so no schedule
+/// parameter (`num_vars`, `digest_bytes`, `ood_samples`, `fold_ks`, rates, queries, PoW) can float unbound!
+pub(crate) fn absorb_whir_config(tr: &mut Transcript, cfg: &WhirConfig) {
+    let mut buf = Vec::with_capacity(64);
+    buf.extend_from_slice(&cfg.num_vars.to_le_bytes());
+    buf.extend_from_slice(&(cfg.digest_bytes as u32).to_le_bytes());
+    buf.extend_from_slice(&(cfg.ood_samples as u32).to_le_bytes());
+    buf.extend_from_slice(&(cfg.fold_ks.len() as u32).to_le_bytes());
+    for &k in &cfg.fold_ks {
+        buf.extend_from_slice(&k.to_le_bytes());
+    }
+    for &r in &cfg.inv_rate_log2s {
+        buf.extend_from_slice(&r.to_le_bytes());
+    }
+    for &q in &cfg.queries {
+        buf.extend_from_slice(&(q as u32).to_le_bytes());
+    }
+    for &p in &cfg.pow_bits {
+        buf.extend_from_slice(&p.to_le_bytes());
+    }
+    tr.absorb_bytes(0x05, &buf);
+}
+
+/// Sample a uniform OOD evaluation point `z ∈ F_{p^5} \ F_p` (strictly disjoint from evaluation domain `L ⊂ F_p`!).
+#[inline]
+pub(crate) fn challenge_ood_fp5(tr: &mut Transcript) -> Fp5 {
+    loop {
+        let z = tr.challenge_fp5();
+        if z.0[1] != Fp::ZERO || z.0[2] != Fp::ZERO || z.0[3] != Fp::ZERO || z.0[4] != Fp::ZERO {
+            return z;
+        }
+    }
+}
+
+/// Chained-transcript WHIR Prover supporting streaming zero-bloat commitments AND an optional
+/// batched sparse linear claim `extra_sparse = Some((terms, claimed_val))` (used to verify
+/// CFS17 Sumcheck-3 ZK mask openings inside the exact same WHIR proof!).
+pub fn whir_prove_chained(
+    cfg: &WhirConfig,
+    tr: &mut Transcript,
+    coeffs0: &[Fp],
+    tree0: &OctopusMerkleTree,
+    z: &[Fp5],
+    claimed_v: Fp5,
+    extra_sparse: Option<(&[(usize, Fp5)], Fp5)>,
+) -> (Vec<u8>, WhirBenchResult) {
+    let t_prove = Instant::now();
+    let num_rounds = cfg.fold_ks.len();
+    assert!(num_rounds >= 1);
+    assert_eq!(cfg.inv_rate_log2s.len(), num_rounds);
+    assert_eq!(cfg.queries.len(), num_rounds);
+    assert_eq!(cfg.pow_bits.len(), num_rounds);
+
+    absorb_whir_config(tr, cfg);
+    let root0 = tree0.root();
+    tr.absorb_bytes(0x02, &root0[0..cfg.digest_bytes]);
+    for &zi in z {
+        tr.absorb_fp5(0x03, zi);
+    }
+    tr.absorb_fp5(0x04, claimed_v);
+
+    let mut w_out = ProofWriter::new();
+    let mut merkle_bytes_total = 0usize;
+    let mut leaf_bytes_total = 0usize;
+    let mut sumcheck_ood_bytes_total = 0usize;
+    let mut unique_queries_per_round = Vec::with_capacity(num_rounds);
+    let mut siblings_per_round = Vec::with_capacity(num_rounds);
+
+    let mut cur_coeffs: Vec<Fp5> = coeffs0.iter().map(|&c| Fp5::from_fp(c)).collect();
+    let mut cur_weight = build_pow_eq_table(z);
+    let mut cur_sum = claimed_v;
+    if let Some((terms, extra_val)) = extra_sparse {
+        tr.absorb_fp5(0x06, extra_val);
+        let gamma_extra = tr.challenge_fp5();
+        for &(idx, coeff) in terms {
+            cur_weight[idx] += gamma_extra * coeff;
+        }
+        cur_sum += gamma_extra * extra_val;
+    }
+    let mut cur_vars = cfg.num_vars;
+
+    // Track previous round's compact polynomial coefficients + Merkle tree for STIR opening
+    // (holds ONLY `coeffs` = 4 MB / 256 KB / 16 KB instead of `537 MB` / `1.07 GB` codewords!)
+    enum PrevCodeword<'a> {
+        BaseFp(&'a [Fp], &'a OctopusMerkleTree, u32, u32), // (coeffs, tree, domain_log2, fold_k)
+        ExtFp5(Vec<Fp5>, OctopusMerkleTree, u32, u32),
+    }
+    let mut prev_cw = PrevCodeword::BaseFp(
+        coeffs0,
+        tree0,
+        cfg.num_vars + cfg.inv_rate_log2s[0],
+        cfg.fold_ks[0],
+    );
+
+    // Round 0 initial sumcheck (folds first `k_0` variables)
+    let mut prev_alphas = {
+        let mut sc_polys = Vec::with_capacity(cfg.fold_ks[0] as usize);
+        let alphas = run_sumcheck_rounds(
+            &mut cur_coeffs,
+            &mut cur_weight,
+            &mut cur_sum,
+            cfg.fold_ks[0],
+            tr,
+            &mut sc_polys,
+        );
+        let flat: Vec<Fp5> = sc_polys.iter().flat_map(|&(a, b)| [a, b]).collect();
+        let before = w_out.buf.len();
+        w_out.push_fp5(&flat);
+        sumcheck_ood_bytes_total += w_out.buf.len() - before;
+        cur_vars -= cfg.fold_ks[0];
+        alphas
+    };
+
+    // Intermediate folding rounds `r = 1 .. num_rounds` (streaming commit to folded codeword, opens `prev_cw`!)
+    for r in 1..num_rounds {
+        let domain_log2_r = cur_vars + cfg.inv_rate_log2s[r];
+        let coeffs_r_saved = cur_coeffs.clone();
+        let tree_r = commit_fp5_multicoset_streaming(&cur_coeffs, domain_log2_r, cfg.fold_ks[r], cfg.digest_bytes);
+        let root_r = tree_r.root();
+
+        // Commit root_r
+        let before_meta = w_out.buf.len();
+        w_out.push_bytes(&root_r[0..cfg.digest_bytes]);
+        tr.absorb_bytes(0x20, &root_r[0..cfg.digest_bytes]);
+
+        // OOD samples on current folded polynomial `cur_coeffs` (strictly outside domain `L ⊂ F_p`!)
+        let mut ood_pts = Vec::with_capacity(cfg.ood_samples);
+        let mut ood_vals = Vec::with_capacity(cfg.ood_samples);
+        for _ in 0..cfg.ood_samples {
+            let z_ood = challenge_ood_fp5(tr);
+            let v_ood = eval_univariate_fp5(&cur_coeffs, z_ood);
+            ood_pts.push(z_ood);
+            ood_vals.push(v_ood);
+        }
+        w_out.push_fp5(&ood_vals);
+        for &v in &ood_vals {
+            tr.absorb_fp5(0x21, v);
+        }
+
+        // PoW Grinding + STIR Shift Queries into `prev_cw` (round r - 1)
+        let pow_nonce = tr.grind_pow(cfg.pow_bits[r - 1]);
+        w_out.push_u64(pow_nonce);
+        sumcheck_ood_bytes_total += w_out.buf.len() - before_meta;
+
+        let (shift_pts, shift_vals) = match &prev_cw {
+            PrevCodeword::BaseFp(coeffs_p, tree_p, dom_p, k_p) => {
+                let raw_idx = tr.challenge_indices(cfg.queries[r - 1], tree_p.height);
+                let (sorted_idx, sib_bytes, n_sib) = tree_p.open_octopus(&raw_idx);
+                unique_queries_per_round.push(sorted_idx.len());
+                siblings_per_round.push(n_sib);
+
+                let coset_sz = 1usize << *k_p;
+                let queried_leaves = eval_queried_cosets_fp(coeffs_p, &sorted_idx, *dom_p, *k_p);
+                let before_l = w_out.buf.len();
+                let mut all_leaf_elems = Vec::with_capacity(sorted_idx.len() * coset_sz);
+                let mut s_pts = Vec::with_capacity(sorted_idx.len());
+                let mut s_vals = Vec::with_capacity(sorted_idx.len());
+                for (&idx, slice) in sorted_idx.iter().zip(queried_leaves.iter()) {
+                    all_leaf_elems.extend_from_slice(slice);
+                    let as_fp5: Vec<Fp5> = slice.iter().map(|&x| Fp5::from_fp(x)).collect();
+                    let (folded_val, y_pt) = fold_bitrev_coset(&as_fp5, idx, *dom_p, &prev_alphas);
+                    s_pts.push(Fp5::from_fp(y_pt));
+                    s_vals.push(folded_val);
+                }
+                w_out.push_fp(&all_leaf_elems);
+                leaf_bytes_total += w_out.buf.len() - before_l;
+
+                let before_m = w_out.buf.len();
+                w_out.push_u32(sib_bytes.len() as u32);
+                w_out.push_bytes(&sib_bytes);
+                merkle_bytes_total += w_out.buf.len() - before_m;
+                (s_pts, s_vals)
+            }
+            PrevCodeword::ExtFp5(coeffs_p, tree_p, dom_p, k_p) => {
+                let raw_idx = tr.challenge_indices(cfg.queries[r - 1], tree_p.height);
+                let (sorted_idx, sib_bytes, n_sib) = tree_p.open_octopus(&raw_idx);
+                unique_queries_per_round.push(sorted_idx.len());
+                siblings_per_round.push(n_sib);
+
+                let coset_sz = 1usize << *k_p;
+                let queried_leaves = eval_queried_cosets_fp5(coeffs_p, &sorted_idx, *dom_p, *k_p);
+                let before_l = w_out.buf.len();
+                let mut all_leaf_elems = Vec::with_capacity(sorted_idx.len() * coset_sz);
+                let mut s_pts = Vec::with_capacity(sorted_idx.len());
+                let mut s_vals = Vec::with_capacity(sorted_idx.len());
+                for (&idx, slice) in sorted_idx.iter().zip(queried_leaves.iter()) {
+                    all_leaf_elems.extend_from_slice(slice);
+                    let (folded_val, y_pt) = fold_bitrev_coset(slice, idx, *dom_p, &prev_alphas);
+                    s_pts.push(Fp5::from_fp(y_pt));
+                    s_vals.push(folded_val);
+                }
+                w_out.push_fp5(&all_leaf_elems);
+                leaf_bytes_total += w_out.buf.len() - before_l;
+
+                let before_m = w_out.buf.len();
+                w_out.push_u32(sib_bytes.len() as u32);
+                w_out.push_bytes(&sib_bytes);
+                merkle_bytes_total += w_out.buf.len() - before_m;
+                (s_pts, s_vals)
+            }
+        };
+
+        // Bind all queried folded STIR shift values into the Fiat-Shamir transcript BEFORE
+        // squeezing `gamma`!
+        for &val in &shift_vals {
+            tr.absorb_fp5(0x22, val);
+        }
+
+        // Batch all OOD + STIR shift constraints into running sumcheck via random gamma!
+        let gamma = tr.challenge_fp5();
+        let mut g_pow = gamma;
+        for (&pt, &val) in ood_pts.iter().zip(ood_vals.iter()) {
+            add_univariate_weight(&mut cur_weight, pt, g_pow);
+            cur_sum += g_pow * val;
+            g_pow *= gamma;
+        }
+        for (&pt, &val) in shift_pts.iter().zip(shift_vals.iter()) {
+            add_univariate_weight(&mut cur_weight, pt, g_pow);
+            cur_sum += g_pow * val;
+            g_pow *= gamma;
+        }
+
+        // Next `k_r` sumcheck rounds on `(cur_coeffs, cur_weight)`
+        let mut sc_polys = Vec::with_capacity(cfg.fold_ks[r] as usize);
+        prev_alphas = run_sumcheck_rounds(
+            &mut cur_coeffs,
+            &mut cur_weight,
+            &mut cur_sum,
+            cfg.fold_ks[r],
+            tr,
+            &mut sc_polys,
+        );
+        let flat: Vec<Fp5> = sc_polys.iter().flat_map(|&(a, b)| [a, b]).collect();
+        let before_sc = w_out.buf.len();
+        w_out.push_fp5(&flat);
+        sumcheck_ood_bytes_total += w_out.buf.len() - before_sc;
+        cur_vars -= cfg.fold_ks[r];
+
+        prev_cw = PrevCodeword::ExtFp5(coeffs_r_saved, tree_r, domain_log2_r, cfg.fold_ks[r]);
+    }
+
+    // Final Round: send final small polynomial `cur_coeffs` directly in the clear!
+    let before_fp = w_out.buf.len();
+    w_out.push_fp5(&cur_coeffs);
+    let final_poly_bytes = w_out.buf.len() - before_fp;
+    for &c in &cur_coeffs {
+        tr.absorb_fp5(0x30, c);
+    }
+
+    // Final PoW + STIR queries into the last committed Merkle tree (`prev_cw`)!
+    let final_pow_nonce = tr.grind_pow(cfg.pow_bits[num_rounds - 1]);
+    let before_fp_pow = w_out.buf.len();
+    w_out.push_u64(final_pow_nonce);
+    sumcheck_ood_bytes_total += w_out.buf.len() - before_fp_pow;
+
+    match &prev_cw {
+        PrevCodeword::BaseFp(coeffs_p, tree_p, dom_p, k_p) => {
+            let raw_idx = tr.challenge_indices(cfg.queries[num_rounds - 1], tree_p.height);
+            let (sorted_idx, sib_bytes, n_sib) = tree_p.open_octopus(&raw_idx);
+            unique_queries_per_round.push(sorted_idx.len());
+            siblings_per_round.push(n_sib);
+            let coset_sz = 1usize << *k_p;
+            let queried_leaves = eval_queried_cosets_fp(coeffs_p, &sorted_idx, *dom_p, *k_p);
+            let before_l = w_out.buf.len();
+            let mut all_leaf_elems = Vec::with_capacity(sorted_idx.len() * coset_sz);
+            for slice in &queried_leaves {
+                all_leaf_elems.extend_from_slice(slice);
+            }
+            w_out.push_fp(&all_leaf_elems);
+            leaf_bytes_total += w_out.buf.len() - before_l;
+            let before_m = w_out.buf.len();
+            w_out.push_u32(sib_bytes.len() as u32);
+            w_out.push_bytes(&sib_bytes);
+            merkle_bytes_total += w_out.buf.len() - before_m;
+        }
+        PrevCodeword::ExtFp5(coeffs_p, tree_p, dom_p, k_p) => {
+            let raw_idx = tr.challenge_indices(cfg.queries[num_rounds - 1], tree_p.height);
+            let (sorted_idx, sib_bytes, n_sib) = tree_p.open_octopus(&raw_idx);
+            unique_queries_per_round.push(sorted_idx.len());
+            siblings_per_round.push(n_sib);
+            let coset_sz = 1usize << *k_p;
+            let queried_leaves = eval_queried_cosets_fp5(coeffs_p, &sorted_idx, *dom_p, *k_p);
+            let before_l = w_out.buf.len();
+            let mut all_leaf_elems = Vec::with_capacity(sorted_idx.len() * coset_sz);
+            for slice in &queried_leaves {
+                all_leaf_elems.extend_from_slice(slice);
+            }
+            w_out.push_fp5(&all_leaf_elems);
+            leaf_bytes_total += w_out.buf.len() - before_l;
+            let before_m = w_out.buf.len();
+            w_out.push_u32(sib_bytes.len() as u32);
+            w_out.push_bytes(&sib_bytes);
+            merkle_bytes_total += w_out.buf.len() - before_m;
+        }
+    }
+
+    // Wipe folded witness polynomial buffers before returning!
+    zeroize_fp5(&mut cur_coeffs);
+    if let PrevCodeword::ExtFp5(mut c_prev, _, _, _) = prev_cw {
+        zeroize_fp5(&mut c_prev);
+    }
+
+    let prove_ms = t_prove.elapsed().as_secs_f64() * 1000.0;
+    let proof_bytes = w_out.buf.len();
+    (
+        w_out.buf,
+        WhirBenchResult {
+            name: cfg.name,
+            proof_bytes,
+            merkle_bytes: merkle_bytes_total,
+            leaf_bytes: leaf_bytes_total,
+            sumcheck_ood_bytes: sumcheck_ood_bytes_total,
+            final_poly_bytes,
+            commit_ms: 0.0,
+            prove_ms,
+            verify_ms: 0.0,
+            verifier_hashes: 0,
+            unique_queries_per_round,
+            siblings_per_round,
+        },
+    )
+}
+
+/// Independent Chained-Transcript WHIR Verifier (supports optional batched sparse linear claim).
+pub fn whir_verify_chained(
+    cfg: &WhirConfig,
+    tr: &mut Transcript,
+    root0: &[u8; 32],
+    z: &[Fp5],
+    claimed_v: Fp5,
+    extra_sparse: Option<(&[(usize, Fp5)], Fp5)>,
+    proof_bytes: &[u8],
+) -> Result<usize, &'static str> {
+    validate_whir_config(cfg, z.len())?;
+    let num_rounds = cfg.fold_ks.len();
+    let mut rd = ProofReader::new(proof_bytes);
+    absorb_whir_config(tr, cfg);
+    tr.absorb_bytes(0x02, &root0[0..cfg.digest_bytes]);
+    for &zi in z {
+        tr.absorb_fp5(0x03, zi);
+    }
+    tr.absorb_fp5(0x04, claimed_v);
+
+    let mut cur_sum = claimed_v;
+    let mut cur_vars = cfg.num_vars;
+    let mut all_alphas: Vec<Fp5> = Vec::with_capacity(cfg.num_vars as usize);
+    let mut verifier_hashes = 0usize;
+
+    // Record every linear constraint added to W so verifier evaluates W_final in O(m) without 2^m blowup!
+    enum ConstraintKind {
+        FullPoint(Vec<Fp5>),
+        UnivariatePow(Fp5),
+        SparseTerms(Vec<(usize, Fp5)>),
+    }
+    struct RecordedConstraint {
+        start_var: usize,
+        coeff: Fp5,
+        kind: ConstraintKind,
+    }
+    let mut constraints: Vec<RecordedConstraint> = vec![RecordedConstraint {
+        start_var: 0,
+        coeff: Fp5::ONE,
+        kind: ConstraintKind::FullPoint(z.to_vec()),
+    }];
+    if let Some((terms, extra_val)) = extra_sparse {
+        tr.absorb_fp5(0x06, extra_val);
+        let gamma_extra = tr.challenge_fp5();
+        constraints.push(RecordedConstraint {
+            start_var: 0,
+            coeff: gamma_extra,
+            kind: ConstraintKind::SparseTerms(terms.to_vec()),
+        });
+        cur_sum += gamma_extra * extra_val;
+    }
+
+    // Helper: verify k sumcheck rounds
+    let verify_sc = |rd: &mut ProofReader,
+                     tr: &mut Transcript,
+                     cur_sum: &mut Fp5,
+                     all_alphas: &mut Vec<Fp5>,
+                     k: u32|
+     -> Result<Vec<Fp5>, &'static str> {
+        let flat = rd.read_fp5((k as usize) * 2)?;
+        let mut alphas = Vec::with_capacity(k as usize);
+        for pair in flat.chunks_exact(2) {
+            let g0 = pair[0];
+            let g2 = pair[1];
+            let g1 = *cur_sum - g0;
+            tr.absorb_fp5(0x10, g0);
+            tr.absorb_fp5(0x11, g2);
+            let alpha = tr.challenge_fp5();
+            *cur_sum = eval_deg2_from_012(g0, g1, g2, alpha);
+            alphas.push(alpha);
+            all_alphas.push(alpha);
+        }
+        Ok(alphas)
+    };
+
+    // Round 0 sumcheck
+    let mut prev_alphas = verify_sc(&mut rd, tr, &mut cur_sum, &mut all_alphas, cfg.fold_ks[0])?;
+    let mut prev_root = *root0;
+    let mut prev_dom_log2 = cfg.num_vars + cfg.inv_rate_log2s[0];
+    let mut prev_k = cfg.fold_ks[0];
+    let mut prev_is_base = true;
+    cur_vars -= cfg.fold_ks[0];
+
+    // Intermediate rounds `r = 1 .. num_rounds`
+    for r in 1..num_rounds {
+        let root_r_slice = rd.read_bytes(cfg.digest_bytes)?;
+        let mut root_r = [0u8; 32];
+        root_r[0..cfg.digest_bytes].copy_from_slice(root_r_slice);
+        tr.absorb_bytes(0x20, &root_r[0..cfg.digest_bytes]);
+
+        let mut ood_pts = Vec::with_capacity(cfg.ood_samples);
+        for _ in 0..cfg.ood_samples {
+            ood_pts.push(challenge_ood_fp5(tr));
+        }
+        let ood_vals = rd.read_fp5(cfg.ood_samples)?;
+        for &v in &ood_vals {
+            tr.absorb_fp5(0x21, v);
+        }
+
+        let pow_nonce = rd.read_u64()?;
+        tr.verify_pow(pow_nonce, cfg.pow_bits[r - 1])?;
+        verifier_hashes += 1;
+
+        let prev_height = prev_dom_log2 - prev_k;
+        let mut sorted_idx = tr.challenge_indices(cfg.queries[r - 1], prev_height);
+        sorted_idx.sort_unstable();
+        sorted_idx.dedup();
+        let n_uniq = sorted_idx.len();
+        let coset_sz = 1usize << prev_k;
+        let leaf_elem_cnt = n_uniq
+            .checked_mul(coset_sz)
+            .ok_or("whir: leaf element count overflow")?;
+
+        let mut leaf_hashes = Vec::with_capacity(n_uniq);
+        let mut shift_pts = Vec::with_capacity(n_uniq);
+        let mut shift_vals = Vec::with_capacity(n_uniq);
+
+        if prev_is_base {
+            let flat_leaves = rd.read_fp(leaf_elem_cnt)?;
+            let mut packed = Vec::with_capacity((coset_sz * 31 + 7) / 8);
+            for (i, &idx) in sorted_idx.iter().enumerate() {
+                let slice = &flat_leaves[i * coset_sz..(i + 1) * coset_sz];
+                packed.clear();
+                pack_fp_slice(slice, &mut packed);
+                leaf_hashes.push(hash_leaf_hw(0x01, &packed));
+                verifier_hashes += (packed.len() + 64) / 64;
+                let as_fp5: Vec<Fp5> = slice.iter().map(|&x| Fp5::from_fp(x)).collect();
+                let (folded_val, y_pt) = fold_bitrev_coset(&as_fp5, idx, prev_dom_log2, &prev_alphas);
+                shift_pts.push(Fp5::from_fp(y_pt));
+                shift_vals.push(folded_val);
+            }
+        } else {
+            let flat_leaves = rd.read_fp5(leaf_elem_cnt)?;
+            let mut packed = Vec::with_capacity((coset_sz * 5 * 31 + 7) / 8);
+            for (i, &idx) in sorted_idx.iter().enumerate() {
+                let slice = &flat_leaves[i * coset_sz..(i + 1) * coset_sz];
+                packed.clear();
+                pack_fp5_slice(slice, &mut packed);
+                leaf_hashes.push(hash_leaf_hw(0x02, &packed));
+                verifier_hashes += (packed.len() + 64) / 64;
+                let (folded_val, y_pt) = fold_bitrev_coset(slice, idx, prev_dom_log2, &prev_alphas);
+                shift_pts.push(Fp5::from_fp(y_pt));
+                shift_vals.push(folded_val);
+            }
+        }
+
+        let sib_len = rd.read_u32()? as usize;
+        let sib_bytes = rd.read_bytes(sib_len)?;
+        verifier_hashes += verify_octopus(
+            &prev_root,
+            prev_height,
+            cfg.digest_bytes,
+            &sorted_idx,
+            &leaf_hashes,
+            sib_bytes,
+        )?;
+
+        // Bind all queried folded STIR shift values into transcript BEFORE squeezing `gamma`!
+        for &val in &shift_vals {
+            tr.absorb_fp5(0x22, val);
+        }
+
+        // Record batched constraints + update running sumcheck target
+        let start_var = all_alphas.len();
+        let gamma = tr.challenge_fp5();
+        let mut g_pow = gamma;
+        for (&pt, &val) in ood_pts.iter().zip(ood_vals.iter()) {
+            constraints.push(RecordedConstraint {
+                start_var,
+                coeff: g_pow,
+                kind: ConstraintKind::UnivariatePow(pt),
+            });
+            cur_sum += g_pow * val;
+            g_pow *= gamma;
+        }
+        for (&pt, &val) in shift_pts.iter().zip(shift_vals.iter()) {
+            constraints.push(RecordedConstraint {
+                start_var,
+                coeff: g_pow,
+                kind: ConstraintKind::UnivariatePow(pt),
+            });
+            cur_sum += g_pow * val;
+            g_pow *= gamma;
+        }
+
+        prev_alphas = verify_sc(&mut rd, tr, &mut cur_sum, &mut all_alphas, cfg.fold_ks[r])?;
+        prev_root = root_r;
+        prev_dom_log2 = cur_vars + cfg.inv_rate_log2s[r];
+        prev_k = cfg.fold_ks[r];
+        prev_is_base = false;
+        cur_vars -= cfg.fold_ks[r];
+    }
+
+    // Read final small polynomial in the clear
+    let final_len = 1usize << cur_vars;
+    let final_coeffs = rd.read_fp5(final_len)?;
+    for &c in &final_coeffs {
+        tr.absorb_fp5(0x30, c);
+    }
+
+    // Final PoW + STIR check against last Merkle tree `prev_root`!
+    let final_pow_nonce = rd.read_u64()?;
+    tr.verify_pow(final_pow_nonce, cfg.pow_bits[num_rounds - 1])?;
+    verifier_hashes += 1;
+
+    let prev_height = prev_dom_log2 - prev_k;
+    let mut sorted_idx = tr.challenge_indices(cfg.queries[num_rounds - 1], prev_height);
+    sorted_idx.sort_unstable();
+    sorted_idx.dedup();
+    let n_uniq = sorted_idx.len();
+    let coset_sz = 1usize << prev_k;
+    let final_leaf_elem_cnt = n_uniq
+        .checked_mul(coset_sz)
+        .ok_or("whir: final leaf element count overflow")?;
+
+    let mut leaf_hashes = Vec::with_capacity(n_uniq);
+    if prev_is_base {
+        let flat_leaves = rd.read_fp(final_leaf_elem_cnt)?;
+        let mut packed = Vec::with_capacity((coset_sz * 31 + 7) / 8);
+        for (i, &idx) in sorted_idx.iter().enumerate() {
+            let slice = &flat_leaves[i * coset_sz..(i + 1) * coset_sz];
+            packed.clear();
+            pack_fp_slice(slice, &mut packed);
+            leaf_hashes.push(hash_leaf_hw(0x01, &packed));
+            verifier_hashes += (packed.len() + 64) / 64;
+            let as_fp5: Vec<Fp5> = slice.iter().map(|&x| Fp5::from_fp(x)).collect();
+            let (folded_val, y_pt) = fold_bitrev_coset(&as_fp5, idx, prev_dom_log2, &prev_alphas);
+            let expected_val = eval_univariate_fp5(&final_coeffs, Fp5::from_fp(y_pt));
+            if folded_val != expected_val {
+                return Err("whir: final STIR evaluation mismatch");
+            }
+        }
+    } else {
+        let flat_leaves = rd.read_fp5(final_leaf_elem_cnt)?;
+        let mut packed = Vec::with_capacity((coset_sz * 5 * 31 + 7) / 8);
+        for (i, &idx) in sorted_idx.iter().enumerate() {
+            let slice = &flat_leaves[i * coset_sz..(i + 1) * coset_sz];
+            packed.clear();
+            pack_fp5_slice(slice, &mut packed);
+            leaf_hashes.push(hash_leaf_hw(0x02, &packed));
+            verifier_hashes += (packed.len() + 64) / 64;
+            let (folded_val, y_pt) = fold_bitrev_coset(slice, idx, prev_dom_log2, &prev_alphas);
+            let expected_val = eval_univariate_fp5(&final_coeffs, Fp5::from_fp(y_pt));
+            if folded_val != expected_val {
+                return Err("whir: final STIR evaluation mismatch");
+            }
+        }
+    }
+
+    let sib_len = rd.read_u32()? as usize;
+    let sib_bytes = rd.read_bytes(sib_len)?;
+    verifier_hashes += verify_octopus(
+        &prev_root,
+        prev_height,
+        cfg.digest_bytes,
+        &sorted_idx,
+        &leaf_hashes,
+        sib_bytes,
+    )?;
+
+    rd.ensure_eof()?;
+
+    // Final Exact Sumcheck Consistency Check (ZERO extra sumcheck bytes!):
+    // Verify `sum_c coeff_c * prefix_c(all_alphas) * final_coeffs(u_c_tail) == cur_sum`!
+    let folded_vars = all_alphas.len();
+    if folded_vars + (cur_vars as usize) != cfg.num_vars as usize {
+        return Err("whir: folded variable count mismatch");
+    }
+
+    let mut expected_sum = Fp5::ZERO;
+    for con in &constraints {
+        match &con.kind {
+            ConstraintKind::FullPoint(pt) => {
+                let mut prefix = con.coeff;
+                for i in con.start_var..folded_vars {
+                    let a = all_alphas[i];
+                    prefix *= (Fp5::ONE - a) + a * pt[i];
+                }
+                let tail_eval = eval_multilinear_fp5(&final_coeffs, &pt[folded_vars..]);
+                expected_sum += prefix * tail_eval;
+            }
+            ConstraintKind::UnivariatePow(y) => {
+                let mut prefix = con.coeff;
+                let mut y_pow = *y;
+                for i in con.start_var..folded_vars {
+                    let a = all_alphas[i];
+                    prefix *= (Fp5::ONE - a) + a * y_pow;
+                    y_pow = y_pow.sq();
+                }
+                // Remaining `cur_vars` powers `[y_pow, y_pow^2, ...]` -> identical to `eval_univariate(final_coeffs, y_pow)`!
+                let tail_eval = eval_univariate_fp5(&final_coeffs, y_pow);
+                expected_sum += prefix * tail_eval;
+            }
+            ConstraintKind::SparseTerms(terms) => {
+                let lo_mask = (1usize << folded_vars) - 1;
+                let mut acc = Fp5::ZERO;
+                for &(idx, c) in terms {
+                    let lo = idx & lo_mask;
+                    let hi = idx >> folded_vars;
+                    if hi >= final_coeffs.len() {
+                        return Err("whir: sparse constraint index out of bounds");
+                    }
+                    let mut eq_lo = Fp5::ONE;
+                    for b in 0..folded_vars {
+                        let a = all_alphas[b];
+                        if ((lo >> b) & 1) == 1 {
+                            eq_lo *= a;
+                        } else {
+                            eq_lo *= Fp5::ONE - a;
+                        }
+                    }
+                    acc += c * eq_lo * final_coeffs[hi];
+                }
+                expected_sum += con.coeff * acc;
+            }
+        }
+    }
+
+    if expected_sum != cur_sum {
+        return Err("whir: final sumcheck inner-product mismatch!");
+    }
+
+    Ok(verifier_hashes)
+}
