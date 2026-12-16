@@ -2,6 +2,8 @@
 
 **End-to-end payment privacy for Ark and Lightning on Bitcoin Taproot (`secp256k1`, zero soft forks, but aligned with future updates), with a spec, reference Rust implementation, Lean 4 proofs of specific subproblems, and independent pure-Python cross-verifier.**
 
+_Note: AI has been used heavily for bark-shield with thorough human guidance, oversight and many iterations._
+
 ![Bark-Shield: Four Parallel Privacy Pillars](docs/assets/bark-shield-overview.jpg)
 
 ---
