@@ -5,6 +5,7 @@ import ArkPrivacyLean.LucasPrimality
 import ArkPrivacyLean.ZeroKnowledgeSimulation
 import ArkPrivacyLean.CompositionSecurity
 import ArkPrivacyLean.WideScalarBias
+import ArkPrivacyLean.StealthAddress
 
 /-!
   ArkPrivacyLean.ToyNonVacuity
@@ -220,5 +221,47 @@ theorem toy_p521_packed_adaptor_nonvacuous :
   have h := WideScalarBias.p521_packed_adaptor_complete_and_extract (G := ToyGroup P521_N)
     (Scalar.ofNat 42) (Scalar.ofNat 17) (Scalar.ofNat 99) (Scalar.ofNat 7)
   exact ⟨h.2.1, h.2.2⟩
+
+/-- **Non-Vacuity Check 7 (`secp256k1` Stealth DDH Unlinkability Reduction):**
+    Instantiates `secp256k1_stealth_unlinkability_le_ddh` on concrete `ToyGroup SECP_N` data
+    with `H := id` (satisfying the bijective-`H` hypothesis via `scalarToFin_finToScalar`). -/
+theorem toy_secp256k1_stealth_ddh_nonvacuous :
+    let A : ToyGroup SECP_N → ToyGroup SECP_N × ToyGroup SECP_N → Bool := fun _ _ => false
+    SECP_N * Stealth.stealthAdv (G := ToyGroup SECP_N) (fun x => x) A 0 1 ≤
+      2 * max (Games.ddhAdv (Stealth.stealthDdhReduction (G := ToyGroup SECP_N) (fun x => x) A 0 1 false))
+              (Games.ddhAdv (Stealth.stealthDdhReduction (G := ToyGroup SECP_N) (fun x => x) A 0 1 true)) := by
+  intro A
+  let H : ToyGroup SECP_N → Scalar SECP_N := fun x => x
+  have hId : ∀ c : Fin SECP_N,
+      Games.scalarToFin (H (smul (Games.finToScalar c) (gen : ToyGroup SECP_N))) = c := by
+    intro c
+    exact (congrArg Games.scalarToFin (Scalar.mul_one (Games.finToScalar c))).trans
+      (Games.scalarToFin_finToScalar c)
+  exact (Stealth.secp256k1_stealth_unlinkability_le_ddh
+    (G := ToyGroup SECP_N) H id hId hId
+    A 0 1 0 1
+    (Scalar.mul_one (0 : Scalar SECP_N)).symm
+    (Scalar.mul_one (1 : Scalar SECP_N)).symm).2
+
+/-- **Non-Vacuity Check 8 (Unconditional NIST `P-521` Stealth DDH Unlinkability Reduction):**
+    Instantiates `p521_stealth_unlinkability_le_ddh` on concrete `ToyGroup P521_N` data
+    with `[PrimeOrder P521_N]` automatically discharged via `instPrimeP521N`. -/
+theorem toy_p521_stealth_ddh_nonvacuous :
+    let A : ToyGroup P521_N → ToyGroup P521_N × ToyGroup P521_N → Bool := fun _ _ => false
+    P521_N * Stealth.stealthAdv (G := ToyGroup P521_N) (fun x => x) A 0 1 ≤
+      2 * max (Games.ddhAdv (Stealth.stealthDdhReduction (G := ToyGroup P521_N) (fun x => x) A 0 1 false))
+              (Games.ddhAdv (Stealth.stealthDdhReduction (G := ToyGroup P521_N) (fun x => x) A 0 1 true)) := by
+  intro A
+  let H : ToyGroup P521_N → Scalar P521_N := fun x => x
+  have hId : ∀ c : Fin P521_N,
+      Games.scalarToFin (H (smul (Games.finToScalar c) (gen : ToyGroup P521_N))) = c := by
+    intro c
+    exact (congrArg Games.scalarToFin (Scalar.mul_one (Games.finToScalar c))).trans
+      (Games.scalarToFin_finToScalar c)
+  exact (Stealth.p521_stealth_unlinkability_le_ddh
+    (G := ToyGroup P521_N) H id hId hId
+    A 0 1 0 1
+    (Scalar.mul_one (0 : Scalar P521_N)).symm
+    (Scalar.mul_one (1 : Scalar P521_N)).symm).2
 
 end ArkPrivacy.ToyNonVacuity

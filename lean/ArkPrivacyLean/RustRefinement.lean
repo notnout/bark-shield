@@ -34,6 +34,7 @@ import ArkPrivacyLean.Group
 import ArkPrivacyLean.SessionSafety
 import ArkPrivacyLean.StateMachinePrivacy
 import ArkPrivacyLean.PqVoucherSoundness
+import ArkPrivacyLean.ArbitraryAmountPrivacy
 
 namespace ArkPrivacy.RustRefinement
 
@@ -518,6 +519,235 @@ theorem rust_pr1_stock_refresh_exact_conservation_and_bounds
               · intro _ q hQ
                 cases hQ
                 exact UInt64.le_iff_toNat_le.mpr (by omega)
+
+/-! ### 1c. Arbitrary-Amount Blinded-Send Planner & Mod-500 Complement Pair Counter -/
+
+inductive RustArbitrarySendPolicy where
+  | exactWithQuarantinedChange
+  | phase2UnredeemedBurn
+deriving DecidableEq, Repr
+
+structure RustArbitrarySendPlan where
+  recipClean : List UInt64
+  recipQuarantined : Option UInt64
+  changeClean : List UInt64
+  changeQuarantined : Option UInt64
+  phase2UnredeemedBurnSat : UInt64
+deriving DecidableEq, Repr
+
+/-- Exact Lean transcription of `ark_shield_verified_core::quarantine::plan_arbitrary_blinded_send`.
+    Fails closed (`none`) under `.phase2UnredeemedBurn` when `maxOutputsPerSide` is too tight to
+    represent the canonical change floor (`rem ≥ 500`), guaranteeing `burn < 500` always! -/
+def rustPlanArbitraryBlindedSend
+    (totalCleanIn amountSat : UInt64)
+    (maxOutputsPerSide : Nat)
+    (policy : RustArbitrarySendPolicy) : Option RustArbitrarySendPlan :=
+  if maxOutputsPerSide == 0 || amountSat < P2TR_DUST_SAT ||
+      totalCleanIn < amountSat || totalCleanIn % 500 != 0 then
+    none
+  else
+    let (recipClean, recipQuar) := rustPlanPr1StockRefresh amountSat maxOutputsPerSide
+    let chg := totalCleanIn - amountSat
+    if chg == 0 then
+      some ⟨recipClean, recipQuar, [], none, 0⟩
+    else
+      match policy with
+      | .exactWithQuarantinedChange =>
+        if chg < P2TR_DUST_SAT then
+          some ⟨recipClean, recipQuar, [], none, chg⟩
+        else
+          let (cc, cq) := rustPlanPr1StockRefresh chg maxOutputsPerSide
+          some ⟨recipClean, recipQuar, cc, cq, 0⟩
+      | .phase2UnredeemedBurn =>
+        let (cc, rem) := rustPlanCanonicalDenoms chg maxOutputsPerSide
+        if 500 ≤ rem then
+          none
+        else
+          some ⟨recipClean, recipQuar, cc, none, rem⟩
+
+private def countComplementAux (x : Nat) : List Nat → Nat
+  | [] => 0
+  | y :: ys => (if (x + y) % 500 == 0 then 1 else 0) + countComplementAux x ys
+
+private def countPairsAux : List Nat → Nat
+  | [] => 0
+  | x :: xs => countComplementAux x xs + countPairsAux xs
+
+/-- Exact Lean transcription of `ark_shield_verified_core::quarantine::count_mod500_complement_pairs`.
+    Filters strictly on `a.toNat % 500 != 0`, excluding canonical denominations, non-canonical
+    500-multiples (`1,500`, `3,000`), and `0`. -/
+def rustCountMod500ComplementPairs (roundOutputsSat : List UInt64) : Nat :=
+  let oddResidues := (roundOutputsSat.filter (fun a => a.toNat % 500 != 0)).map
+    (fun a => a.toNat % 500)
+  countPairsAux oddResidues
+
+/-- Helper: every element of `CANONICAL_DENOMS_SAT` is divisible by `500`. -/
+private theorem canonical_denom_dvd_500 {d : UInt64} (hd : d ∈ CANONICAL_DENOMS_SAT) :
+    500 ∣ d.toNat := by
+  unfold CANONICAL_DENOMS_SAT at hd
+  simp only [List.mem_cons, List.not_mem_nil, or_false] at hd
+  rcases hd with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl |
+                 rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl <;> decide
+
+private theorem canonical_list_sum_dvd_500 : ∀ (xs : List UInt64),
+    (∀ d ∈ xs, d ∈ CANONICAL_DENOMS_SAT) → 500 ∣ (xs.map UInt64.toNat).sum
+  | [], _ => ⟨0, rfl⟩
+  | x :: xs, hAll => by
+    simp only [List.map_cons, List.sum_cons]
+    exact Nat.dvd_add
+      (canonical_denom_dvd_500 (hAll x (by simp)))
+      (canonical_list_sum_dvd_500 xs (fun d hd => hAll d (by simp [hd])))
+
+/--
+  **Refinement Theorem 4c (Arbitrary Blinded-Send Conservation & Policy Invariants):**
+  For ALL `totalCleanIn`, `amountSat`, `maxOutputsPerSide`, and `policy`, whenever
+  `rustPlanArbitraryBlindedSend` returns `some plan`:
+    1. Exact `Nat` conservation (zero `UInt64` wraparound) across all leaves + burn.
+    2. Recipient exactness (`recipClean.sum + recipQuar = amountSat`).
+    3. Every clean leaf (recipient and change) belongs to `CANONICAL_DENOMS_SAT`.
+    4. Every emitted quarantined leaf satisfies `q ≥ P2TR_DUST_SAT (330 sat)`.
+    5. Under `.phase2UnredeemedBurn`, `plan.changeQuarantined = none` (zero sender odd leaf).
+    6. Burn is strictly bounded: `plan.phase2UnredeemedBurnSat.toNat < 500` (ALWAYS!).
+    7. Under `.phase2UnredeemedBurn`, `burn = (totalCleanIn - amountSat) % 500` (links to
+       `ArbitraryAmount.phase2_unredeemed_burn_eliminates_sender_odd_leaf`).
+    8. Whenever `500 ∣ amountSat.toNat`, `plan.phase2UnredeemedBurnSat = 0` (links to
+       `ArbitraryAmount.canonical_amount_zero_odd_zero_burn`).
+-/
+theorem rust_arbitrary_send_conservation_and_policy
+    (totalCleanIn amountSat : UInt64)
+    (maxOutputsPerSide : Nat)
+    (policy : RustArbitrarySendPolicy)
+    (plan : RustArbitrarySendPlan)
+    (hSome : rustPlanArbitraryBlindedSend totalCleanIn amountSat maxOutputsPerSide policy = some plan) :
+    (plan.recipClean.map UInt64.toNat).sum + (plan.recipQuarantined.map UInt64.toNat).getD 0 +
+      (plan.changeClean.map UInt64.toNat).sum + (plan.changeQuarantined.map UInt64.toNat).getD 0 +
+      plan.phase2UnredeemedBurnSat.toNat = totalCleanIn.toNat ∧
+    (plan.recipClean.map UInt64.toNat).sum + (plan.recipQuarantined.map UInt64.toNat).getD 0 =
+      amountSat.toNat ∧
+    (∀ d ∈ plan.recipClean, d ∈ CANONICAL_DENOMS_SAT) ∧
+    (∀ d ∈ plan.changeClean, d ∈ CANONICAL_DENOMS_SAT) ∧
+    (∀ q, plan.recipQuarantined = some q → P2TR_DUST_SAT ≤ q) ∧
+    (∀ q, plan.changeQuarantined = some q → P2TR_DUST_SAT ≤ q) ∧
+    (policy = .phase2UnredeemedBurn → plan.changeQuarantined = none) ∧
+    plan.phase2UnredeemedBurnSat.toNat < 500 ∧
+    (policy = .phase2UnredeemedBurn →
+      plan.phase2UnredeemedBurnSat.toNat = (totalCleanIn.toNat - amountSat.toNat) % 500) ∧
+    (500 ∣ amountSat.toNat → plan.phase2UnredeemedBurnSat = 0) := by
+  unfold rustPlanArbitraryBlindedSend at hSome
+  by_cases hBad : maxOutputsPerSide == 0 || amountSat < P2TR_DUST_SAT ||
+      totalCleanIn < amountSat || totalCleanIn % 500 != 0
+  · simp [hBad] at hSome
+  · simp only [hBad, Bool.false_eq_true, ↓reduceIte] at hSome
+    have hAmtGe : P2TR_DUST_SAT ≤ amountSat := by
+      have hNotLt : ¬(amountSat < P2TR_DUST_SAT) := fun hLt => hBad (by simp [hLt])
+      exact UInt64.le_iff_toNat_le.mpr (Nat.le_of_not_lt (fun h => hNotLt (UInt64.lt_iff_toNat_lt.mpr h)))
+    have hAmtLe : amountSat ≤ totalCleanIn := by
+      have hNotLt : ¬(totalCleanIn < amountSat) := fun hLt => hBad (by simp [hLt])
+      exact UInt64.le_iff_toNat_le.mpr (Nat.le_of_not_lt (fun h => hNotLt (UInt64.lt_iff_toNat_lt.mpr h)))
+    have hInDvd : 500 ∣ totalCleanIn.toNat := by
+      have hModFalse : (totalCleanIn % 500 != 0) = false := by
+        cases hB : (totalCleanIn % 500 != 0) with
+        | false => rfl
+        | true => exfalso; exact hBad (by simp [hB])
+      have hModZero : (totalCleanIn % 500).toNat = 0 := by
+        have hEq : totalCleanIn % 500 = 0 := by
+          simp only [bne_eq_false_iff_eq] at hModFalse
+          exact hModFalse
+        simp [hEq]
+      rw [UInt64.toNat_mod] at hModZero
+      exact Nat.dvd_of_mod_eq_zero hModZero
+    have hChgNat : (totalCleanIn - amountSat).toNat = totalCleanIn.toNat - amountSat.toNat :=
+      UInt64.toNat_sub_of_le totalCleanIn amountSat hAmtLe
+    have hRecip := rust_pr1_stock_refresh_exact_conservation_and_bounds amountSat maxOutputsPerSide
+    rcases hREq : rustPlanPr1StockRefresh amountSat maxOutputsPerSide with ⟨rClean, rQuar⟩
+    rw [hREq] at hRecip hSome
+    dsimp only at hRecip hSome
+    have hAmtLeNat : amountSat.toNat ≤ totalCleanIn.toNat := UInt64.le_iff_toNat_le.mp hAmtLe
+    by_cases hChgZero : totalCleanIn - amountSat == 0
+    · simp only [hChgZero, ↓reduceIte, Option.some.injEq] at hSome
+      subst hSome
+      have hEqZero : totalCleanIn.toNat - amountSat.toNat = 0 := by
+        have := eq_of_beq hChgZero
+        rw [this] at hChgNat
+        exact hChgNat.symm
+      refine ⟨?_, hRecip.1, hRecip.2.2.1, ?_, ?_, ?_, ?_, by simp, ?_, fun _ => rfl⟩
+      · simp only [List.map_nil, List.sum_nil, Option.map_none, Option.getD_none, UInt64.toNat_zero]
+        have := hRecip.1; omega
+      · intro _ hd; cases hd
+      · intro q hq; exact hRecip.2.2.2 hAmtGe q hq
+      · intro _ hq; cases hq
+      · intro _; rfl
+      · intro _; simp [hEqZero]
+    · simp only [hChgZero, Bool.false_eq_true, ↓reduceIte] at hSome
+      cases policy with
+      | exactWithQuarantinedChange =>
+        by_cases hSubDust : totalCleanIn - amountSat < P2TR_DUST_SAT
+        · simp only [hSubDust, ↓reduceIte, Option.some.injEq] at hSome
+          subst hSome
+          have hBurnLt330 : (totalCleanIn - amountSat).toNat < 330 :=
+            UInt64.lt_iff_toNat_lt.mp hSubDust
+          refine ⟨?_, hRecip.1, hRecip.2.2.1, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
+          · simp only [List.map_nil, List.sum_nil, Option.map_none, Option.getD_none]
+            have := hRecip.1; omega
+          · intro _ hd; cases hd
+          · intro q hq; exact hRecip.2.2.2 hAmtGe q hq
+          · intro _ hq; cases hq
+          · intro hP; cases hP
+          · dsimp only; omega
+          · intro hP; cases hP
+          · intro hADvd
+            have hZeroMod : (totalCleanIn.toNat - amountSat.toNat) % 500 = 0 :=
+              (ArkPrivacy.ArbitraryAmount.canonical_amount_zero_odd_zero_burn totalCleanIn.toNat amountSat.toNat hInDvd hADvd).2
+            have hChgNe : (totalCleanIn - amountSat).toNat ≠ 0 := by
+              intro hz
+              apply hChgZero
+              have : totalCleanIn - amountSat = 0 := UInt64.toNat_inj.mp (by simpa using hz)
+              simp [this]
+            omega
+        · simp only [hSubDust, ↓reduceIte] at hSome
+          have hChgGe : P2TR_DUST_SAT ≤ totalCleanIn - amountSat :=
+            UInt64.le_iff_toNat_le.mpr (Nat.le_of_not_lt (fun h => hSubDust (UInt64.lt_iff_toNat_lt.mpr h)))
+          have hChg := rust_pr1_stock_refresh_exact_conservation_and_bounds
+            (totalCleanIn - amountSat) maxOutputsPerSide
+          rcases hCEq : rustPlanPr1StockRefresh (totalCleanIn - amountSat) maxOutputsPerSide with ⟨cClean, cQuar⟩
+          rw [hCEq] at hChg hSome
+          dsimp only at hChg hSome
+          cases hSome
+          refine ⟨?_, hRecip.1, hRecip.2.2.1, hChg.2.2.1, ?_, ?_, ?_, by simp, ?_, fun _ => rfl⟩
+          · simp only [UInt64.toNat_zero]
+            have h1 := hRecip.1; have h2 := hChg.1; omega
+          · intro q hq; exact hRecip.2.2.2 hAmtGe q hq
+          · intro q hq; exact hChg.2.2.2 hChgGe q hq
+          · intro hP; cases hP
+          · intro hP; cases hP
+      | phase2UnredeemedBurn =>
+        have hChg := rust_canonical_denoms_exact_conservation (totalCleanIn - amountSat) maxOutputsPerSide
+        rcases hCEq : rustPlanCanonicalDenoms (totalCleanIn - amountSat) maxOutputsPerSide with ⟨cClean, rem⟩
+        rw [hCEq] at hChg hSome
+        dsimp only at hChg hSome
+        by_cases hRemBig : 500 ≤ rem
+        · simp [hRemBig] at hSome
+        · simp only [hRemBig, ↓reduceIte, Option.some.injEq] at hSome
+          subst hSome
+          have hRemLt : rem.toNat < 500 := by
+            have hNotLe : ¬(500 ≤ rem.toNat) := fun h => hRemBig (UInt64.le_iff_toNat_le.mpr h)
+            exact Nat.lt_of_not_le hNotLe
+          have hCleanDvd : 500 ∣ (cClean.map UInt64.toNat).sum :=
+            canonical_list_sum_dvd_500 cClean hChg.2.2
+          have hRemEqMod : rem.toNat = (totalCleanIn.toNat - amountSat.toNat) % 500 := by
+            rcases hCleanDvd with ⟨k, hk⟩
+            have hSum : 500 * k + rem.toNat = totalCleanIn.toNat - amountSat.toNat := by
+              have h1 := hChg.1; omega
+            rw [← hSum, Nat.mul_add_mod, Nat.mod_eq_of_lt hRemLt]
+          refine ⟨?_, hRecip.1, hRecip.2.2.1, hChg.2.2, ?_, ?_, fun _ => rfl, hRemLt, fun _ => hRemEqMod, ?_⟩
+          · simp only [Option.map_none, Option.getD_none]
+            have h1 := hRecip.1; have h2 := hChg.1; omega
+          · intro q hq; exact hRecip.2.2.2 hAmtGe q hq
+          · intro _ hq; cases hq
+          · intro hADvd
+            have hZeroMod : (totalCleanIn.toNat - amountSat.toNat) % 500 = 0 :=
+              (ArkPrivacy.ArbitraryAmount.canonical_amount_zero_odd_zero_burn totalCleanIn.toNat amountSat.toNat hInDvd hADvd).2
+            exact UInt64.toNat_inj.mp (by rw [hRemEqMod, hZeroMod]; rfl)
 
 /-! ### 2. Adaptive k-Anonymous Wakeup Buckets -/
 

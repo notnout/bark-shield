@@ -12,7 +12,9 @@
 //!    plus `BSHW` v1 `RoundParams/v5`, `OutputInclusionReceipt`, `ValueReissueProof`, and 9-equation `HonestIssue/v2`)
 //! 6. `interactive_connector_gate_vector` (honest pre-broadcast connector forfeit gate)
 //! 7. `whir_stark_pq_vector` (real `log_w = 18` `Pq100` `1-in/1-chg/depth-10` `BSPQ` WHIR-STARK proof
-//!    with updated `MERKLE_NODE_IV = SHA256("BarkShield/WHIR/MerkleNode/IV/v1")`).
+//!    with updated `MERKLE_NODE_IV = SHA256("BarkShield/WHIR/MerkleNode/IV/v1")`)
+//! 8. `stealth_and_mod500_vector` (context-bound `BarkShield/Stealth/v2` dual-key ECDH stealth
+//!    addresses on both `secp256k1` and `NIST P-521`, plus mod-500 arbitrary-send plans).
 
 use std::collections::HashSet;
 use std::fs;
@@ -41,7 +43,7 @@ use ark_shield_core::kvac::{
     create_blind_issue_request, issuer_blind_issue, prove_value_reissue_compact,
     user_verify_and_unblind, verify_value_reissue, IssuerSecretKey, KvacGens, ValueReissueProof,
 };
-use ark_shield_core::p521_group::P521Group;
+use ark_shield_core::p521_group::{P521Group, P521Point, P521Scalar};
 use ark_shield_core::ptlc::{
     adaptor_complete, adaptor_pre_sign, adaptor_verify_pre_sig,
     aggregate_3of3_keypath_adaptor_presig, complete_3of3_keypath_adaptor_claim,
@@ -56,7 +58,9 @@ use ark_shield_core::session::bark_adapter::{
 };
 use ark_shield_core::signer::{ReceiptSigner, ShrincsHashSigner};
 use ark_shield_core::wallet_policy::{
-    decompose_canonical_denoms, decompose_strict_canonical, CANONICAL_DENOMS_SAT,
+    count_mod500_complement_pairs, decompose_canonical_denoms, decompose_strict_canonical,
+    plan_arbitrary_blinded_send, ArbitrarySendPolicyCore, StealthKeypair, StealthOutput,
+    CANONICAL_DENOMS_SAT, STEALTH_TWEAK_TAG,
 };
 use ark_shield_core::whir_stark::octopus_merkle::{verify_merkle_node_iv, MERKLE_NODE_IV};
 use ark_shield_core::whir_stark::spartan_whir::{logup_gkr_m_top, logup_gkr_n_bot, ZkPolyLayout};
@@ -662,6 +666,7 @@ fn main() {
     let out_spec = AnonOutputSpec {
         output_pubkey: Point::GENERATOR.smul(Scalar::random(&mut bp_rng)),
         amount_sat: 50_000,
+        ephemeral_pk: Point::GENERATOR.smul(Scalar::random(&mut bp_rng)),
     };
     let mut receipt = OutputInclusionReceipt {
         round_id: coord.params.round_id,
@@ -897,6 +902,114 @@ fn main() {
     let forfeit_tx_bytes = btc_serialize(&forfeit_tx);
 
     // ========================================================================
+    // ========================================================================
+    // 7. ECDH Stealth Addresses (`bshield1:...`) & Mod-500 Arbitrary Sends
+    // ========================================================================
+    let st_scan_sk = Scalar::from_be_bytes_strict(&[
+        0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88,
+        0x99, 0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff, 0x01,
+        0x10, 0x20, 0x30, 0x40, 0x50, 0x60, 0x70, 0x80,
+        0x90, 0xa0, 0xb0, 0xc0, 0xd0, 0xe0, 0xf0, 0x12,
+    ]).unwrap();
+    let st_spend_sk = Scalar::from_be_bytes_strict(&[
+        0x21, 0x32, 0x43, 0x54, 0x65, 0x76, 0x87, 0x98,
+        0xa9, 0xba, 0xcb, 0xdc, 0xed, 0xfe, 0x0f, 0x11,
+        0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88, 0x99,
+        0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff, 0x00, 0x23,
+    ]).unwrap();
+    let st_eph_sk = Scalar::from_be_bytes_strict(&[
+        0x31, 0x41, 0x59, 0x26, 0x53, 0x58, 0x97, 0x93,
+        0x23, 0x84, 0x62, 0x64, 0x33, 0x83, 0x27, 0x95,
+        0x02, 0x88, 0x41, 0x97, 0x16, 0x93, 0x99, 0x37,
+        0x51, 0x05, 0x82, 0x09, 0x74, 0x94, 0x45, 0x92,
+    ]).unwrap();
+    let st_kp = StealthKeypair::<Secp256k1Group>::from_secrets(st_scan_sk, st_spend_sk).unwrap();
+    let st_addr_str = st_kp.address.encode();
+    let st_output_idx: u32 = 0;
+    let st_out = StealthOutput::<Secp256k1Group>::derive_deterministic(
+        st_eph_sk,
+        &st_kp.address,
+        st_output_idx,
+    )
+    .unwrap();
+    let st_shared = st_kp.address.scan_pk().smul(st_eph_sk);
+    let st_tweak = Scalar::hash_to_scalar(
+        STEALTH_TWEAK_TAG,
+        &[
+            b"secp256k1",
+            &st_shared.to_compressed_bytes(),
+            &st_out.ephemeral_pk.to_compressed_bytes(),
+            &st_kp.address.spend_pk().to_compressed_bytes(),
+            &st_output_idx.to_be_bytes(),
+        ],
+    );
+    let st_recovered_sk = st_kp.scan(&st_out, st_output_idx).unwrap();
+    assert_eq!(Point::GENERATOR.smul(st_recovered_sk), st_out.output_pk);
+    let st_msg = [0x7au8; 32];
+    let st_secp = Secp256k1::new();
+    let st_lib_sk = bitcoin::secp256k1::SecretKey::from_slice(&st_recovered_sk.to_be_bytes()).unwrap();
+    let st_lib_kp = bitcoin::secp256k1::Keypair::from_secret_key(&st_secp, &st_lib_sk);
+    let st_sig = st_secp.sign_schnorr_no_aux_rand(&bitcoin::secp256k1::Message::from_digest(st_msg), &st_lib_kp);
+    let (st_xonly, _) = st_lib_kp.x_only_public_key();
+    st_secp.verify_schnorr(&st_sig, &bitcoin::secp256k1::Message::from_digest(st_msg), &st_xonly).unwrap();
+
+    // Deterministic NIST P-521 stealth vector (66-byte framed XOF "BarkShield/v1", "BarkShield/Stealth/v2")
+    let p521_scan_sk = P521Scalar::from_u64(0x1357_9bdf_2468_ace0);
+    let p521_spend_sk = P521Scalar::from_u64(0x2468_ace0_1357_9bdf);
+    let p521_eph_sk = P521Scalar::from_u64(0x3141_5926_5358_9793);
+    let p521_kp = StealthKeypair::<P521Group>::from_secrets(p521_scan_sk, p521_spend_sk).unwrap();
+    let p521_out = StealthOutput::<P521Group>::derive_deterministic(
+        p521_eph_sk,
+        &p521_kp.address,
+        st_output_idx,
+    )
+    .unwrap();
+    let p521_shared = p521_kp.address.scan_pk().smul(p521_eph_sk);
+    let p521_shared_vec = p521_shared.to_compressed_vec();
+    let p521_eph_vec = p521_out.ephemeral_pk.to_compressed_vec();
+    let p521_spend_vec = p521_kp.address.spend_pk().to_compressed_vec();
+    let p521_idx_be = st_output_idx.to_be_bytes();
+    let p521_tweak = P521Scalar::hash_to_scalar_framed(
+        STEALTH_TWEAK_TAG,
+        &[
+            b"NIST-P521",
+            &p521_shared_vec,
+            &p521_eph_vec,
+            &p521_spend_vec,
+            &p521_idx_be,
+        ],
+    );
+    let p521_rec_sk = p521_kp.scan(&p521_out, st_output_idx).unwrap();
+    assert_eq!(P521Point::GENERATOR.smul(p521_rec_sk), p521_out.output_pk);
+    let p521_addr_str = p521_kp.address.encode();
+
+    let arb_exact_6123 = plan_arbitrary_blinded_send(
+        10_000, 6_123, 16, ArbitrarySendPolicyCore::ExactWithQuarantinedChange,
+    ).unwrap();
+    let mut arb_exact_6123_all = arb_exact_6123.recip_clean.clone();
+    arb_exact_6123_all.extend(arb_exact_6123.recip_quarantined);
+    arb_exact_6123_all.extend(&arb_exact_6123.change_clean);
+    arb_exact_6123_all.extend(arb_exact_6123.change_quarantined);
+    let arb_exact_6123_pairs = count_mod500_complement_pairs(&arb_exact_6123_all);
+
+    let arb_burn_6123 = plan_arbitrary_blinded_send(
+        10_000, 6_123, 16, ArbitrarySendPolicyCore::Phase2UnredeemedBurn,
+    ).unwrap();
+    let mut arb_burn_6123_all = arb_burn_6123.recip_clean.clone();
+    arb_burn_6123_all.extend(arb_burn_6123.recip_quarantined);
+    arb_burn_6123_all.extend(&arb_burn_6123.change_clean);
+    let arb_burn_6123_pairs = count_mod500_complement_pairs(&arb_burn_6123_all);
+
+    let arb_exact_9800 = plan_arbitrary_blinded_send(
+        10_500, 9_800, 16, ArbitrarySendPolicyCore::ExactWithQuarantinedChange,
+    ).unwrap();
+    let mut arb_exact_9800_all = arb_exact_9800.recip_clean.clone();
+    arb_exact_9800_all.extend(arb_exact_9800.recip_quarantined);
+    arb_exact_9800_all.extend(&arb_exact_9800.change_clean);
+    arb_exact_9800_all.extend(arb_exact_9800.change_quarantined);
+    let arb_exact_9800_pairs = count_mod500_complement_pairs(&arb_exact_9800_all);
+
+    // ========================================================================
     // Assemble Strict RFC-8259 JSON Output
     // ========================================================================
     let json = format!(
@@ -1114,6 +1227,80 @@ fn main() {
     "sc1_mask_start": {sc1_mask_start},
     "gkr_mask_starts": [{gkr_mask_starts}],
     "sc3_mask_start": {sc3_mask_start}
+  }},
+  "stealth_and_mod500_vector": {{
+    "tag": "{STEALTH_TWEAK_TAG}",
+    "output_idx": {st_output_idx},
+    "scan_sk_hex": "{st_scan_sk_hex}",
+    "spend_sk_hex": "{st_spend_sk_hex}",
+    "bshield1_address": "{st_addr_str}",
+    "ephemeral_sk_hex": "{st_eph_sk_hex}",
+    "ephemeral_pk_hex": "{st_eph_pk_hex}",
+    "shared_point_hex": "{st_shared_hex}",
+    "tweak_hex": "{st_tweak_hex}",
+    "output_pk_hex": "{st_out_pk_hex}",
+    "output_xonly_hex": "{st_xonly_hex}",
+    "recovered_spend_sk_hex": "{st_rec_sk_hex}",
+    "msg_hex": "{st_msg_hex}",
+    "bip340_sig_hex": "{st_sig_hex}",
+    "p521_stealth": {{
+      "curve": "NIST-P521",
+      "output_idx": {st_output_idx},
+      "scan_sk_hex": "{p521_scan_sk_hex}",
+      "spend_sk_hex": "{p521_spend_sk_hex}",
+      "bshield1_address": "{p521_addr_str}",
+      "ephemeral_sk_hex": "{p521_eph_sk_hex}",
+      "ephemeral_pk_hex": "{p521_eph_pk_hex}",
+      "shared_point_hex": "{p521_shared_hex}",
+      "tweak_hex": "{p521_tweak_hex}",
+      "output_pk_hex": "{p521_out_pk_hex}",
+      "recovered_spend_sk_hex": "{p521_rec_sk_hex}"
+    }},
+    "phase1_fee_burn_anti_pattern": {{
+      "total_clean_in_sat": 10000,
+      "amount_sat": 6123,
+      "phase1_fee_sat": 377,
+      "phase1_net_sat": 9623,
+      "recip_odd_sat": 623,
+      "shared_residue_mod500": 123
+    }},
+    "arbitrary_send_tight_cap_rejected": {{
+      "total_clean_in_sat": 1000000,
+      "amount_sat": 6123,
+      "max_outputs_per_side": 4,
+      "policy": "Phase2UnredeemedBurn",
+      "expected_result": null
+    }},
+    "arbitrary_send_6123_exact": {{
+      "total_clean_in_sat": 10000,
+      "amount_sat": 6123,
+      "recip_clean": {arb_e6123_rc},
+      "recip_quarantined": {arb_e6123_rq},
+      "change_clean": {arb_e6123_cc},
+      "change_quarantined": {arb_e6123_cq},
+      "phase2_unredeemed_burn_sat": {arb_e6123_burn},
+      "mod500_complement_pairs": {arb_exact_6123_pairs}
+    }},
+    "arbitrary_send_6123_phase2_burn": {{
+      "total_clean_in_sat": 10000,
+      "amount_sat": 6123,
+      "recip_clean": {arb_b6123_rc},
+      "recip_quarantined": {arb_b6123_rq},
+      "change_clean": {arb_b6123_cc},
+      "change_quarantined": null,
+      "phase2_unredeemed_burn_sat": {arb_b6123_burn},
+      "mod500_complement_pairs": {arb_burn_6123_pairs}
+    }},
+    "arbitrary_send_9800_exact": {{
+      "total_clean_in_sat": 10500,
+      "amount_sat": 9800,
+      "recip_clean": {arb_e9800_rc},
+      "recip_quarantined": {arb_e9800_rq},
+      "change_clean": {arb_e9800_cc},
+      "change_quarantined": {arb_e9800_cq},
+      "phase2_unredeemed_burn_sat": {arb_e9800_burn},
+      "mod500_complement_pairs": {arb_exact_9800_pairs}
+    }}
   }}
 }}
 "#,
@@ -1247,6 +1434,45 @@ fn main() {
         sc1_mask_start = layout.sc1_mask_start,
         gkr_mask_starts = gkr_starts_json.join(", "),
         sc3_mask_start = layout.sc3_mask_start,
+        STEALTH_TWEAK_TAG = STEALTH_TWEAK_TAG,
+        st_scan_sk_hex = hex_encode(&st_scan_sk.to_be_bytes()),
+        st_spend_sk_hex = hex_encode(&st_spend_sk.to_be_bytes()),
+        st_addr_str = st_addr_str,
+        st_eph_sk_hex = hex_encode(&st_eph_sk.to_be_bytes()),
+        st_eph_pk_hex = hex_encode(&st_out.ephemeral_pk.to_compressed_bytes()),
+        st_shared_hex = hex_encode(&st_shared.to_compressed_bytes()),
+        st_tweak_hex = hex_encode(&st_tweak.to_be_bytes()),
+        st_out_pk_hex = hex_encode(&st_out.output_pk.to_compressed_bytes()),
+        st_xonly_hex = hex_encode(&st_xonly.serialize()),
+        st_rec_sk_hex = hex_encode(&st_recovered_sk.to_be_bytes()),
+        st_msg_hex = hex_encode(&st_msg),
+        st_sig_hex = hex_encode(st_sig.as_ref()),
+        p521_scan_sk_hex = hex_encode(&p521_scan_sk.to_be_bytes_vec()),
+        p521_spend_sk_hex = hex_encode(&p521_spend_sk.to_be_bytes_vec()),
+        p521_addr_str = p521_addr_str,
+        p521_eph_sk_hex = hex_encode(&p521_eph_sk.to_be_bytes_vec()),
+        p521_eph_pk_hex = hex_encode(&p521_out.ephemeral_pk.to_compressed_vec()),
+        p521_shared_hex = hex_encode(&p521_shared.to_compressed_vec()),
+        p521_tweak_hex = hex_encode(&p521_tweak.to_be_bytes_vec()),
+        p521_out_pk_hex = hex_encode(&p521_out.output_pk.to_compressed_vec()),
+        p521_rec_sk_hex = hex_encode(&p521_rec_sk.to_be_bytes_vec()),
+        arb_e6123_rc = json_u64_arr(&arb_exact_6123.recip_clean),
+        arb_e6123_rq = arb_exact_6123.recip_quarantined.unwrap(),
+        arb_e6123_cc = json_u64_arr(&arb_exact_6123.change_clean),
+        arb_e6123_cq = arb_exact_6123.change_quarantined.unwrap(),
+        arb_e6123_burn = arb_exact_6123.phase2_unredeemed_burn_sat,
+        arb_exact_6123_pairs = arb_exact_6123_pairs,
+        arb_b6123_rc = json_u64_arr(&arb_burn_6123.recip_clean),
+        arb_b6123_rq = arb_burn_6123.recip_quarantined.unwrap(),
+        arb_b6123_cc = json_u64_arr(&arb_burn_6123.change_clean),
+        arb_b6123_burn = arb_burn_6123.phase2_unredeemed_burn_sat,
+        arb_burn_6123_pairs = arb_burn_6123_pairs,
+        arb_e9800_rc = json_u64_arr(&arb_exact_9800.recip_clean),
+        arb_e9800_rq = arb_exact_9800.recip_quarantined.unwrap(),
+        arb_e9800_cc = json_u64_arr(&arb_exact_9800.change_clean),
+        arb_e9800_cq = arb_exact_9800.change_quarantined.unwrap(),
+        arb_e9800_burn = arb_exact_9800.phase2_unredeemed_burn_sat,
+        arb_exact_9800_pairs = arb_exact_9800_pairs,
     );
 
     fs::write(&out_path, json.as_bytes()).expect("write spec/test_vectors.json");

@@ -419,6 +419,10 @@ impl PrimeScalar for P521Scalar {
         Self::from_be66_mod(&buf)
     }
 
+    fn hash_to_scalar_framed(tag: &str, parts: &[&[u8]]) -> Self {
+        Self::hash_to_scalar_framed(tag, parts)
+    }
+
     fn is_zero(self) -> bool {
         self.0 == [0; 9]
     }

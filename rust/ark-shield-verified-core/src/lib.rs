@@ -138,6 +138,106 @@ pub mod quarantine {
         }
     }
 
+    /// Change-residual policy for arbitrary-amount (`>= P2TR_DUST_SAT = 330 sat`) blinded sends
+    /// funded strictly from `Clean 1-2-5` inputs (`total_clean_in % 500 == 0`).
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum ArbitrarySendPolicyCore {
+        /// Exact conservation with zero fee when `change >= 330 sat`; non-500 sends emit
+        /// complementary mod-500 quarantined leaves `(r_recip + r_change) ≡ 0 (mod 500)` in the
+        /// same round (strictly isolated from the `Clean` pool).
+        ExactWithQuarantinedChange = 0,
+        /// Keeps Phase-1 `net == total_clean_in` (`≡ 0 mod 500`), emits canonical `1-2-5` change
+        /// only (`change_quarantined == None`), and records the `< 500 sat` change residue as
+        /// `phase2_unredeemed_burn_sat` — eliminating sender-side odd leaves and mod-500 pairs.
+        Phase2UnredeemedBurn = 1,
+    }
+
+    /// Deterministic output plan for an arbitrary-amount blinded send.
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    pub struct ArbitrarySendPlanCore {
+        pub recip_clean: Vec<u64>,
+        pub recip_quarantined: Option<u64>,
+        pub change_clean: Vec<u64>,
+        pub change_quarantined: Option<u64>,
+        pub phase2_unredeemed_burn_sat: u64,
+    }
+
+    /// Plan an arbitrary-amount (`>= P2TR_DUST_SAT = 330 sat`) blinded send funded strictly from
+    /// canonical `Clean` inputs (`total_clean_in % 500 == 0`).
+    ///
+    /// Returns `None` if `max_outputs_per_side == 0`, `amount_sat < P2TR_DUST_SAT`,
+    /// `total_clean_in < amount_sat`, `total_clean_in % 500 != 0`, or (under
+    /// [`ArbitrarySendPolicyCore::Phase2UnredeemedBurn`]) `max_outputs_per_side` is too tight to
+    /// represent the canonical change floor (`rem >= 500`). This guarantees
+    /// `phase2_unredeemed_burn_sat < 500` on every returned plan.
+    pub fn plan_arbitrary_blinded_send(
+        total_clean_in: u64,
+        amount_sat: u64,
+        max_outputs_per_side: usize,
+        policy: ArbitrarySendPolicyCore,
+    ) -> Option<ArbitrarySendPlanCore> {
+        if max_outputs_per_side == 0
+            || amount_sat < P2TR_DUST_SAT
+            || total_clean_in < amount_sat
+            || total_clean_in % 500 != 0
+        {
+            return None;
+        }
+        let (recip_clean, recip_quarantined) =
+            plan_pr1_stock_refresh_outputs(amount_sat, max_outputs_per_side);
+        let chg = total_clean_in - amount_sat;
+        let (change_clean, change_quarantined, phase2_unredeemed_burn_sat) = if chg == 0 {
+            (Vec::new(), None, 0)
+        } else {
+            match policy {
+                ArbitrarySendPolicyCore::ExactWithQuarantinedChange => {
+                    if chg < P2TR_DUST_SAT {
+                        (Vec::new(), None, chg)
+                    } else {
+                        let (cc, cq) = plan_pr1_stock_refresh_outputs(chg, max_outputs_per_side);
+                        (cc, cq, 0)
+                    }
+                }
+                ArbitrarySendPolicyCore::Phase2UnredeemedBurn => {
+                    let (cc, rem) = plan_canonical_denoms(chg, max_outputs_per_side);
+                    if rem >= 500 {
+                        return None;
+                    }
+                    (cc, None, rem)
+                }
+            }
+        };
+        Some(ArbitrarySendPlanCore {
+            recip_clean,
+            recip_quarantined,
+            change_clean,
+            change_quarantined,
+            phase2_unredeemed_burn_sat,
+        })
+    }
+
+    /// Count unordered pairs `(i < j)` of non-canonical outputs in a single round whose values
+    /// sum to `0 (mod 500)` — measuring exposure to the mod-500 complementary-residue correlation
+    /// attack.
+    pub fn count_mod500_complement_pairs(round_outputs_sat: &[u64]) -> usize {
+        let mut odd_residues = Vec::new();
+        for &amt in round_outputs_sat {
+            let r = amt % 500;
+            if r != 0 {
+                odd_residues.push(r);
+            }
+        }
+        let mut pairs = 0usize;
+        for i in 0..odd_residues.len() {
+            for j in (i + 1)..odd_residues.len() {
+                if (odd_residues[i] + odd_residues[j]) % 500 == 0 {
+                    pairs += 1;
+                }
+            }
+        }
+        pairs
+    }
+
     /// Adaptive k-anonymous wakeup bucket prefix bit-width scaled to `active_users`:
     /// - `active_users <= 1_000`  -> `6` bits (`64` buckets)
     /// - `active_users <= 4_000`  -> `8` bits (`256` buckets)
@@ -660,8 +760,9 @@ mod tests {
     };
     use crate::quarantine::{
         adaptive_wakeup_bits, adaptive_wakeup_bucket_u64, check_fresh_change_key,
-        check_ln_spend_allowed, mpp_guard_record, plan_canonical_denoms,
-        plan_pr1_stock_refresh_outputs, SpendPolicyCore, TaintCore, BIP433_P2A_DUST_SAT,
+        check_ln_spend_allowed, count_mod500_complement_pairs, mpp_guard_record,
+        plan_arbitrary_blinded_send, plan_canonical_denoms, plan_pr1_stock_refresh_outputs,
+        ArbitrarySendPolicyCore, SpendPolicyCore, TaintCore, BIP433_P2A_DUST_SAT,
         CANONICAL_DENOMS_SAT, P2A_DUST_SAT, P2TR_DUST_SAT, VALUE_BOUND,
     };
     use crate::wal::{NonceWalCore, ShrincsWalCore};
@@ -1214,5 +1315,193 @@ mod tests {
         assert_eq!(SpendPolicyCore::StrictSingleClean as u8, 0);
         assert_eq!(SpendPolicyCore::AllowMultiClean as u8, 1);
         assert_eq!(SpendPolicyCore::ExplicitUrgentOverride as u8, 2);
+        assert_eq!(ArbitrarySendPolicyCore::ExactWithQuarantinedChange as u8, 0);
+        assert_eq!(ArbitrarySendPolicyCore::Phase2UnredeemedBurn as u8, 1);
+    }
+
+    #[test]
+    fn quarantine_arbitrary_send_exact_vs_phase2_burn() {
+        // Invalid inputs rejected
+        assert!(plan_arbitrary_blinded_send(
+            10_000,
+            329,
+            16,
+            ArbitrarySendPolicyCore::ExactWithQuarantinedChange
+        )
+        .is_none());
+        assert!(plan_arbitrary_blinded_send(
+            10_100,
+            6_123,
+            16,
+            ArbitrarySendPolicyCore::ExactWithQuarantinedChange
+        )
+        .is_none());
+        assert!(plan_arbitrary_blinded_send(
+            5_000,
+            6_123,
+            16,
+            ArbitrarySendPolicyCore::ExactWithQuarantinedChange
+        )
+        .is_none());
+        assert!(plan_arbitrary_blinded_send(
+            10_000,
+            6_123,
+            0,
+            ArbitrarySendPolicyCore::ExactWithQuarantinedChange
+        )
+        .is_none());
+
+        // 6,123 sat from 10,000 Clean: exact mode emits complementary 623 + 377 pair
+        let p_exact = plan_arbitrary_blinded_send(
+            10_000,
+            6_123,
+            16,
+            ArbitrarySendPolicyCore::ExactWithQuarantinedChange,
+        )
+        .unwrap();
+        assert_eq!(p_exact.recip_clean, vec![5_000, 500]);
+        assert_eq!(p_exact.recip_quarantined, Some(623));
+        assert_eq!(p_exact.change_clean, vec![2_000, 1_000, 500]);
+        assert_eq!(p_exact.change_quarantined, Some(377));
+        assert_eq!(p_exact.phase2_unredeemed_burn_sat, 0);
+        let mut all_exact = p_exact.recip_clean.clone();
+        all_exact.extend(p_exact.recip_quarantined);
+        all_exact.extend(&p_exact.change_clean);
+        all_exact.extend(p_exact.change_quarantined);
+        assert_eq!(all_exact.iter().sum::<u64>(), 10_000);
+        assert_eq!(count_mod500_complement_pairs(&all_exact), 1);
+
+        // Same 6,123 sat under Phase2UnredeemedBurn: ZERO sender odd leaf, 0 mod-500 pairs
+        let p_burn = plan_arbitrary_blinded_send(
+            10_000,
+            6_123,
+            16,
+            ArbitrarySendPolicyCore::Phase2UnredeemedBurn,
+        )
+        .unwrap();
+        assert_eq!(p_burn.recip_clean, vec![5_000, 500]);
+        assert_eq!(p_burn.recip_quarantined, Some(623));
+        assert_eq!(p_burn.change_clean, vec![2_000, 1_000, 500]);
+        assert_eq!(p_burn.change_quarantined, None);
+        assert_eq!(p_burn.phase2_unredeemed_burn_sat, 377);
+        let mut all_burn = p_burn.recip_clean.clone();
+        all_burn.extend(p_burn.recip_quarantined);
+        all_burn.extend(&p_burn.change_clean);
+        assert_eq!(
+            all_burn.iter().sum::<u64>() + p_burn.phase2_unredeemed_burn_sat,
+            10_000
+        );
+        assert_eq!(count_mod500_complement_pairs(&all_burn), 0);
+
+        // 9,800 sat from 10,000 (sub-dust change 200 -> burn) vs 10,500 (change 700 -> quarantined)
+        let p_sub = plan_arbitrary_blinded_send(
+            10_000,
+            9_800,
+            16,
+            ArbitrarySendPolicyCore::ExactWithQuarantinedChange,
+        )
+        .unwrap();
+        assert_eq!(p_sub.recip_quarantined, Some(800));
+        assert_eq!(p_sub.change_clean, Vec::<u64>::new());
+        assert_eq!(p_sub.change_quarantined, None);
+        assert_eq!(p_sub.phase2_unredeemed_burn_sat, 200);
+
+        let p_9800 = plan_arbitrary_blinded_send(
+            10_500,
+            9_800,
+            16,
+            ArbitrarySendPolicyCore::ExactWithQuarantinedChange,
+        )
+        .unwrap();
+        assert_eq!(p_9800.recip_quarantined, Some(800));
+        assert_eq!(p_9800.change_quarantined, Some(700));
+        assert_eq!(p_9800.phase2_unredeemed_burn_sat, 0);
+
+        // Canonical 6,000 sat: zero odd leaves, zero burn
+        let p_canon = plan_arbitrary_blinded_send(
+            10_000,
+            6_000,
+            16,
+            ArbitrarySendPolicyCore::ExactWithQuarantinedChange,
+        )
+        .unwrap();
+        assert_eq!(p_canon.recip_clean, vec![5_000, 1_000]);
+        assert_eq!(p_canon.recip_quarantined, None);
+        assert_eq!(p_canon.change_clean, vec![2_000, 2_000]);
+        assert_eq!(p_canon.change_quarantined, None);
+        assert_eq!(p_canon.phase2_unredeemed_burn_sat, 0);
+
+        // Small dust-valid 400 sat send
+        let p_400 = plan_arbitrary_blinded_send(
+            1_000,
+            400,
+            16,
+            ArbitrarySendPolicyCore::ExactWithQuarantinedChange,
+        )
+        .unwrap();
+        assert_eq!(p_400.recip_clean, Vec::<u64>::new());
+        assert_eq!(p_400.recip_quarantined, Some(400));
+        assert_eq!(p_400.change_clean, Vec::<u64>::new());
+        assert_eq!(p_400.change_quarantined, Some(600));
+
+        // Phase2UnredeemedBurn MUST fail closed instead of silently burning >= 500 sat when
+        // max_outputs_per_side is too tight to represent the canonical change floor!
+        assert!(plan_arbitrary_blinded_send(
+            1_000_000,
+            6_123,
+            4,
+            ArbitrarySendPolicyCore::Phase2UnredeemedBurn,
+        )
+        .is_none());
+        assert!(plan_arbitrary_blinded_send(
+            1_000_000,
+            10_000,
+            2,
+            ArbitrarySendPolicyCore::Phase2UnredeemedBurn,
+        )
+        .is_none());
+        assert!(plan_arbitrary_blinded_send(
+            1_000_000,
+            10_000,
+            1,
+            ArbitrarySendPolicyCore::Phase2UnredeemedBurn,
+        )
+        .is_none());
+        assert!(plan_arbitrary_blinded_send(
+            1_000_000,
+            6_123,
+            8,
+            ArbitrarySendPolicyCore::Phase2UnredeemedBurn,
+        )
+        .is_none());
+        // 993,500 = 500k + 200k + 200k + 50k + 20k + 20k + 2k + 1k + 500 (9 clean leaves)
+        let p_tight_ok = plan_arbitrary_blinded_send(
+            1_000_000,
+            6_123,
+            9,
+            ArbitrarySendPolicyCore::Phase2UnredeemedBurn,
+        )
+        .unwrap();
+        assert_eq!(p_tight_ok.phase2_unredeemed_burn_sat, 377);
+        assert!(p_tight_ok.phase2_unredeemed_burn_sat < 500);
+        assert!(p_tight_ok.change_quarantined.is_none());
+    }
+
+    #[test]
+    fn quarantine_mod500_complement_pair_counter() {
+        assert_eq!(count_mod500_complement_pairs(&[5_000, 2_000, 1_000, 500]), 0);
+        assert_eq!(count_mod500_complement_pairs(&[5_000, 623]), 0);
+        assert_eq!(
+            count_mod500_complement_pairs(&[5_000, 500, 623, 2_000, 1_000, 500, 377]),
+            1
+        );
+        // Two independent complementary pairs in same round: (623, 377) and (800, 700)
+        assert_eq!(count_mod500_complement_pairs(&[623, 377, 800, 700]), 2);
+        // Two identical 750 leaves sum to 1500 ≡ 0 mod 500
+        assert_eq!(count_mod500_complement_pairs(&[750, 750]), 1);
+        // Non-canonical 500-multiples and 0 MUST NOT be counted as odd mod-500 complement pairs
+        assert_eq!(count_mod500_complement_pairs(&[1_500, 3_000]), 0);
+        assert_eq!(count_mod500_complement_pairs(&[0, 0]), 0);
+        assert_eq!(count_mod500_complement_pairs(&[1_500, 3_000, 623, 377]), 1);
     }
 }

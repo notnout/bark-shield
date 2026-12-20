@@ -318,6 +318,36 @@ private def handleCommand (line : String) : String :=
         s!"OK {cleanCsv}|{qStr}"
       | _, _ => "ERR"
     | _ => "ERR"
+  | "ARB_SEND" =>
+    match splitSpaces rest with
+    | [inS, amtS, maxS, polS] =>
+      match parseU64 inS, parseU64 amtS, parseNatStrict maxS, parseU8 polS with
+      | some totalIn, some amountSat, some maxOut, some polU8 =>
+        let polOpt := match polU8 with
+          | 0 => some RustArbitrarySendPolicy.exactWithQuarantinedChange
+          | 1 => some RustArbitrarySendPolicy.phase2UnredeemedBurn
+          | _ => none
+        match polOpt with
+        | some pol =>
+          match rustPlanArbitraryBlindedSend totalIn amountSat maxOut pol with
+          | none => "OK NONE"
+          | some p =>
+            let rc := ",".intercalate (p.recipClean.map toString)
+            let rq := match p.recipQuarantined with | some q => toString q | none => "NONE"
+            let cc := ",".intercalate (p.changeClean.map toString)
+            let cq := match p.changeQuarantined with | some q => toString q | none => "NONE"
+            s!"OK {rc}|{rq}|{cc}|{cq}|{p.phase2UnredeemedBurnSat}"
+        | none => "ERR"
+      | _, _, _, _ => "ERR"
+    | _ => "ERR"
+  | "MOD500_PAIRS" =>
+    let trimmed := trimSpaces rest
+    if trimmed.isEmpty then
+      "OK 0"
+    else
+      match parseCsvWith parseU64 trimmed with
+      | some outs => s!"OK {rustCountMod500ComplementPairs outs}"
+      | none => "ERR"
   | _ => "ERR"
 
 def main : IO Unit := do

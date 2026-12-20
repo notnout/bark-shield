@@ -19,11 +19,17 @@
 use std::collections::{HashMap, HashSet};
 
 use rand::{CryptoRng, RngCore};
+use zeroize::Zeroize;
 
+pub use ark_shield_verified_core::quarantine::{
+    count_mod500_complement_pairs, plan_arbitrary_blinded_send, ArbitrarySendPlanCore,
+    ArbitrarySendPolicyCore,
+};
 use ark_shield_verified_core::quarantine::{
     check_fresh_change_key, check_ln_spend_allowed, mpp_guard_record, SpendPolicyCore, TaintCore,
     P2TR_DUST_SAT,
 };
+use crate::group_trait::{CurvePoint, PrimeGroup, PrimeScalar};
 use crate::secp_group::{tagged_hash, Point, Scalar};
 
 /// Privacy taint class of every VTXO in the wallet.
@@ -534,5 +540,352 @@ impl EphemeralMailbox {
     /// Compute the adaptive k-anonymous wakeup bucket `(prefix_bits, bucket_id)` for `active_users`.
     pub fn adaptive_bucket(&self, active_users: usize) -> (u8, u16) {
         adaptive_wakeup_bucket(&self.mailbox_pubkey.to_compressed_bytes(), active_users)
+    }
+}
+
+/// Normative BIP-340 tagged-hash domain separator for context-bound ECDH stealth derivation.
+pub const STEALTH_TWEAK_TAG: &str = "BarkShield/Stealth/v2";
+
+/// Normative string prefix for unchecksummed reference/debug dual-key ECDH stealth addresses.
+///
+/// Production `bark` PR 3 wallets MUST use Bech32m with network HRP (`bshield` mainnet /
+/// `tbshield` testnet/signet) wrapping the same compressed `(B_scan, B_spend)` payload.
+pub const STEALTH_ADDR_PREFIX: &str = "bshield1:";
+
+fn encode_lower_hex(bytes: &[u8]) -> String {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for &b in bytes {
+        out.push(HEX[(b >> 4) as usize] as char);
+        out.push(HEX[(b & 0x0f) as usize] as char);
+    }
+    out
+}
+
+fn decode_hex_strict_lower(s: &str) -> Result<Vec<u8>, &'static str> {
+    if s.is_empty() || s.len() % 2 != 0 {
+        return Err("invalid hex length in stealth address");
+    }
+    let bytes = s.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len() / 2);
+    for pair in bytes.chunks_exact(2) {
+        let hi = match pair[0] {
+            b'0'..=b'9' => pair[0] - b'0',
+            b'a'..=b'f' => pair[0] - b'a' + 10,
+            _ => return Err("invalid hex character in stealth address (lowercase hex required)"),
+        };
+        let lo = match pair[1] {
+            b'0'..=b'9' => pair[1] - b'0',
+            b'a'..=b'f' => pair[1] - b'a' + 10,
+            _ => return Err("invalid hex character in stealth address (lowercase hex required)"),
+        };
+        out.push((hi << 4) | lo);
+    }
+    Ok(out)
+}
+
+/// Zeroize a temporary byte buffer without `unsafe` via `zeroize::Zeroize`.
+#[inline]
+fn zeroize_bytes(buf: &mut [u8]) {
+    buf.zeroize();
+}
+
+/// Reusable dual-key ECDH stealth address `(B_scan, B_spend)` generic over `PrimeGroup`.
+///
+/// Enables direct in-round Ark-to-Ark shielded payments on Bitcoin mainnet (`secp256k1`) with
+/// zero `HtlcVtxoPolicy (0x0c)` `payment_hash` correlation and zero soft forks.
+///
+/// Fields are private so every instance satisfies non-identity invariants by construction.
+#[derive(Clone, Debug)]
+pub struct StealthAddress<G: PrimeGroup> {
+    scan_pk: G::Point,
+    spend_pk: G::Point,
+}
+
+impl<G: PrimeGroup> PartialEq for StealthAddress<G> {
+    fn eq(&self, other: &Self) -> bool {
+        self.scan_pk == other.scan_pk && self.spend_pk == other.spend_pk
+    }
+}
+
+impl<G: PrimeGroup> Eq for StealthAddress<G> {}
+
+impl<G: PrimeGroup> StealthAddress<G> {
+    pub fn new(scan_pk: G::Point, spend_pk: G::Point) -> Result<Self, &'static str> {
+        if scan_pk.is_identity() || spend_pk.is_identity() {
+            return Err("stealth address pubkeys cannot be identity");
+        }
+        Ok(Self { scan_pk, spend_pk })
+    }
+
+    pub fn scan_pk(&self) -> G::Point {
+        self.scan_pk
+    }
+
+    pub fn spend_pk(&self) -> G::Point {
+        self.spend_pk
+    }
+
+    pub fn encode(&self) -> String {
+        format!(
+            "{}{}:{}",
+            STEALTH_ADDR_PREFIX,
+            encode_lower_hex(&self.scan_pk.to_compressed_vec()),
+            encode_lower_hex(&self.spend_pk.to_compressed_vec()),
+        )
+    }
+
+    /// Parse a strict canonical lowercase `bshield1:<scan_pk_hex>:<spend_pk_hex>` string.
+    /// Rejects leading/trailing whitespace, uppercase hex, wrong prefix, extra `:`, and identity keys.
+    pub fn parse(raw: &str) -> Result<Self, &'static str> {
+        let rest = raw
+            .strip_prefix(STEALTH_ADDR_PREFIX)
+            .ok_or("stealth address must start with 'bshield1:'")?;
+        let mut parts = rest.split(':');
+        let scan_hex = parts.next().ok_or("missing scan pubkey in stealth address")?;
+        let spend_hex = parts.next().ok_or("missing spend pubkey in stealth address")?;
+        if parts.next().is_some() {
+            return Err("unexpected extra ':' in stealth address");
+        }
+        let scan_bytes = decode_hex_strict_lower(scan_hex)?;
+        let spend_bytes = decode_hex_strict_lower(spend_hex)?;
+        if scan_bytes.len() != G::Point::COMPRESSED_LEN
+            || spend_bytes.len() != G::Point::COMPRESSED_LEN
+        {
+            return Err("stealth pubkey byte length mismatch");
+        }
+        let scan_pk = G::Point::from_compressed_slice(&scan_bytes)
+            .ok_or("invalid scan pubkey in stealth address")?;
+        let spend_pk = G::Point::from_compressed_slice(&spend_bytes)
+            .ok_or("invalid spend pubkey in stealth address")?;
+        Self::new(scan_pk, spend_pk)
+    }
+}
+
+fn compute_stealth_tweak<G: PrimeGroup>(
+    shared: G::Point,
+    ephemeral_pk: G::Point,
+    spend_pk: G::Point,
+    output_idx: u32,
+) -> Option<G::Scalar> {
+    if shared.is_identity() || ephemeral_pk.is_identity() || spend_pk.is_identity() {
+        return None;
+    }
+    let mut shared_bytes = shared.to_compressed_vec();
+    let eph_bytes = ephemeral_pk.to_compressed_vec();
+    let spend_bytes = spend_pk.to_compressed_vec();
+    let idx_bytes = output_idx.to_be_bytes();
+    let tweak = G::Scalar::hash_to_scalar_framed(
+        STEALTH_TWEAK_TAG,
+        &[
+            G::NAME.as_bytes(),
+            &shared_bytes,
+            &eph_bytes,
+            &spend_bytes,
+            &idx_bytes,
+        ],
+    );
+    zeroize_bytes(&mut shared_bytes);
+    if tweak.is_zero() {
+        None
+    } else {
+        Some(tweak)
+    }
+}
+
+/// One-time derived stealth output `(E = e*G, P = B_spend + H(ctx, e*B_scan, E, B_spend, idx)*G)`.
+#[derive(Clone, Copy, Debug)]
+pub struct StealthOutput<G: PrimeGroup> {
+    pub ephemeral_pk: G::Point,
+    pub output_pk: G::Point,
+}
+
+impl<G: PrimeGroup> PartialEq for StealthOutput<G> {
+    fn eq(&self, other: &Self) -> bool {
+        self.ephemeral_pk == other.ephemeral_pk && self.output_pk == other.output_pk
+    }
+}
+
+impl<G: PrimeGroup> Eq for StealthOutput<G> {}
+
+impl<G: PrimeGroup> StealthOutput<G> {
+    /// Deterministically derive a one-time stealth output from `ephemeral_sk` and `output_idx`
+    /// (used by test vectors and cross-verifiers). Rejects zero `ephemeral_sk`, zero tweak, or
+    /// identity points.
+    pub fn derive_deterministic(
+        ephemeral_sk: G::Scalar,
+        addr: &StealthAddress<G>,
+        output_idx: u32,
+    ) -> Result<Self, &'static str> {
+        if ephemeral_sk.is_zero() {
+            return Err("ephemeral_sk cannot be zero");
+        }
+        if addr.scan_pk.is_identity() || addr.spend_pk.is_identity() {
+            return Err("stealth address pubkeys cannot be identity");
+        }
+        let ephemeral_pk = G::Point::GENERATOR.smul(ephemeral_sk);
+        let shared = addr.scan_pk.smul(ephemeral_sk);
+        let mut tweak = compute_stealth_tweak::<G>(shared, ephemeral_pk, addr.spend_pk, output_idx)
+            .ok_or("stealth ECDH shared point or tweak scalar invalid")?;
+        let output_pk = addr.spend_pk.add(G::Point::GENERATOR.smul(tweak));
+        tweak.zeroize();
+        if ephemeral_pk.is_identity() || output_pk.is_identity() {
+            return Err("derived stealth output key cannot be identity");
+        }
+        Ok(Self {
+            ephemeral_pk,
+            output_pk,
+        })
+    }
+
+    /// Derive a fresh random one-time stealth output `(E, P)` for `addr` and `output_idx`.
+    /// Validates non-identity upfront and bounds resampling attempts to prevent DoS loops.
+    pub fn derive<R: RngCore + CryptoRng>(
+        rng: &mut R,
+        addr: &StealthAddress<G>,
+        output_idx: u32,
+    ) -> Result<Self, &'static str> {
+        if addr.scan_pk.is_identity() || addr.spend_pk.is_identity() {
+            return Err("stealth address pubkeys cannot be identity");
+        }
+        for _ in 0..16 {
+            let mut e = G::Scalar::random(rng);
+            let res = Self::derive_deterministic(e, addr, output_idx);
+            e.zeroize();
+            if let Ok(out) = res {
+                return Ok(out);
+            }
+        }
+        Err("failed to sample valid stealth ephemeral scalar after 16 attempts")
+    }
+}
+
+/// View-only stealth scanning key `(b_scan, B_spend)`. Detects incoming outputs without holding
+/// the spend secret `b_spend`.
+pub struct StealthViewKey<G: PrimeGroup> {
+    scan_sk: G::Scalar,
+    spend_pk: G::Point,
+}
+
+impl<G: PrimeGroup> Drop for StealthViewKey<G> {
+    fn drop(&mut self) {
+        self.scan_sk.zeroize();
+    }
+}
+
+impl<G: PrimeGroup> StealthViewKey<G> {
+    pub fn new(scan_sk: G::Scalar, spend_pk: G::Point) -> Result<Self, &'static str> {
+        if scan_sk.is_zero() || spend_pk.is_identity() {
+            return Err("invalid stealth view key");
+        }
+        Ok(Self { scan_sk, spend_pk })
+    }
+
+    pub fn spend_pk(&self) -> G::Point {
+        self.spend_pk
+    }
+
+    /// Return the scalar tweak `t` iff `out` belongs to this view key at `output_idx`.
+    pub fn detect(&self, out: &StealthOutput<G>, output_idx: u32) -> Option<G::Scalar> {
+        if out.ephemeral_pk.is_identity() || out.output_pk.is_identity() {
+            return None;
+        }
+        let shared = out.ephemeral_pk.smul(self.scan_sk);
+        let mut tweak =
+            compute_stealth_tweak::<G>(shared, out.ephemeral_pk, self.spend_pk, output_idx)?;
+        let expected = self.spend_pk.add(G::Point::GENERATOR.smul(tweak));
+        if expected == out.output_pk {
+            Some(tweak)
+        } else {
+            tweak.zeroize();
+            None
+        }
+    }
+}
+
+/// Full dual-key ECDH stealth keypair `(b_scan, b_spend)` with `Drop` zeroization.
+pub struct StealthKeypair<G: PrimeGroup> {
+    scan_sk: G::Scalar,
+    spend_sk: G::Scalar,
+    pub address: StealthAddress<G>,
+}
+
+impl<G: PrimeGroup> Drop for StealthKeypair<G> {
+    fn drop(&mut self) {
+        self.scan_sk.zeroize();
+        self.spend_sk.zeroize();
+    }
+}
+
+impl<G: PrimeGroup> StealthKeypair<G> {
+    pub fn from_secrets(scan_sk: G::Scalar, spend_sk: G::Scalar) -> Result<Self, &'static str> {
+        if scan_sk.is_zero() || spend_sk.is_zero() {
+            return Err("stealth secret scalars cannot be zero");
+        }
+        let scan_pk = G::Point::GENERATOR.smul(scan_sk);
+        let spend_pk = G::Point::GENERATOR.smul(spend_sk);
+        let address = StealthAddress::new(scan_pk, spend_pk)?;
+        Ok(Self {
+            scan_sk,
+            spend_sk,
+            address,
+        })
+    }
+
+    pub fn generate<R: RngCore + CryptoRng>(rng: &mut R) -> Self {
+        for _ in 0..16 {
+            let mut scan_sk = G::Scalar::random(rng);
+            let mut spend_sk = G::Scalar::random(rng);
+            let res = Self::from_secrets(scan_sk, spend_sk);
+            scan_sk.zeroize();
+            spend_sk.zeroize();
+            if let Ok(kp) = res {
+                return kp;
+            }
+        }
+        panic!("RNG failed to sample non-zero stealth keypair scalars after 16 attempts");
+    }
+
+    #[cfg(test)]
+    pub fn scan_secret(&self) -> G::Scalar {
+        self.scan_sk
+    }
+
+    #[cfg(test)]
+    pub fn spend_secret(&self) -> G::Scalar {
+        self.spend_sk
+    }
+
+    pub fn view_key(&self) -> StealthViewKey<G> {
+        StealthViewKey {
+            scan_sk: self.scan_sk,
+            spend_pk: self.address.spend_pk,
+        }
+    }
+
+    /// Detect `out` at `output_idx` and recover its one-time spend secret scalar
+    /// `(b_spend + t) mod q` directly without cloning `scan_sk`.
+    pub fn scan(&self, out: &StealthOutput<G>, output_idx: u32) -> Option<G::Scalar> {
+        if out.ephemeral_pk.is_identity() || out.output_pk.is_identity() {
+            return None;
+        }
+        let shared = out.ephemeral_pk.smul(self.scan_sk);
+        let mut tweak = compute_stealth_tweak::<G>(
+            shared,
+            out.ephemeral_pk,
+            self.address.spend_pk,
+            output_idx,
+        )?;
+        let expected = self.address.spend_pk.add(G::Point::GENERATOR.smul(tweak));
+        if expected != out.output_pk {
+            tweak.zeroize();
+            return None;
+        }
+        let derived_sk = self.spend_sk.add(tweak);
+        tweak.zeroize();
+        if derived_sk.is_zero() {
+            return None;
+        }
+        Some(derived_sk)
     }
 }

@@ -90,6 +90,66 @@ fn verify_untweaked_cosigner_ctx(ctx: &KeyAggContext) -> Result<KeyAggContext, &
     Ok(recomputed)
 }
 
+/// Aggregate the untweaked BIP-327 MuSig2 `KeyAggContext` for all internal nodes of a `Radix4VtxoTree`,
+/// combining `asp_l1_pk`, Phase-1 `input_cosigner_pks`, and optional SNOT `cosignerd` v0.4.0
+/// `global_cosign_pubkeys` (matching `bark` `v0.9.3+` `vtxos_spec.global_cosign_pubkeys`).
+///
+/// Rejects identity points, duplicate keys, and opposite-parity negations `(P, -P)` across ALL
+/// participants via x-only coordinate deduplication.
+pub fn aggregate_tree_cosigners_with_global(
+    asp_l1_pk: Point,
+    input_cosigner_pks: &[Point],
+    global_cosign_pubkeys: &[Point],
+) -> Result<KeyAggContext, &'static str> {
+    if asp_l1_pk.is_identity() {
+        return Err("ASP L1 pubkey cannot be identity");
+    }
+    let mut cosigners =
+        Vec::with_capacity(1 + input_cosigner_pks.len() + global_cosign_pubkeys.len());
+    let mut seen_xonly = HashSet::<[u8; 32]>::with_capacity(
+        1 + input_cosigner_pks.len() + global_cosign_pubkeys.len(),
+    );
+    let mut push_checked = |pk: Point, err_label: &'static str| -> Result<(), &'static str> {
+        let (xonly, _) = pk.to_xonly_with_parity().ok_or(err_label)?;
+        if !seen_xonly.insert(xonly) {
+            return Err("duplicate or negated cosigner pubkey across ASP, inputs, and global cosigners");
+        }
+        cosigners.push(pk);
+        Ok(())
+    };
+    push_checked(asp_l1_pk, "ASP L1 pubkey cannot be identity")?;
+    for &pk in input_cosigner_pks {
+        push_checked(pk, "input cosigner pubkey cannot be identity")?;
+    }
+    for &pk in global_cosign_pubkeys {
+        push_checked(pk, "global cosigner pubkey cannot be identity")?;
+    }
+    KeyAggContext::aggregate_unique(cosigners)
+}
+
+/// Verify that `proposal.cosigner_ctx` recomputes cleanly under BIP-327 KeyAgg and contains every
+/// expected SNOT `cosignerd` global cosigner public key (with no identity, duplicate, or negated
+/// keys in `expected_global_cosign_pubkeys`).
+pub fn verify_global_cosigners_present(
+    proposal: &RoundProposal,
+    expected_global_cosign_pubkeys: &[Point],
+) -> Result<(), &'static str> {
+    let ctx = verify_untweaked_cosigner_ctx(&proposal.cosigner_ctx)?;
+    let mut seen_xonly = HashSet::<[u8; 32]>::with_capacity(expected_global_cosign_pubkeys.len());
+    for &pk in expected_global_cosign_pubkeys {
+        let (xonly, _) = pk
+            .to_xonly_with_parity()
+            .ok_or("expected global cosigner pubkey cannot be identity")?;
+        if !seen_xonly.insert(xonly) {
+            return Err("duplicate or negated expected global cosigner pubkey");
+        }
+        if ctx.coeff_for(pk).is_none() {
+            return Err("expected global cosigner pubkey missing from proposal cosigner_ctx");
+        }
+    }
+    Ok(())
+}
+
 /// Per-input expiry-weighted refresh fee schedule (matching `bark` `RefreshFees` economics).
 ///
 /// - When `remaining_blocks == 0` or `ppm_per_1000_blocks == 0`, defaults to flat `base_fee_sat`.
@@ -316,10 +376,16 @@ impl<G: PrimeGroup> Phase1InputRegistration<G> {
 }
 
 /// Phase-2 anonymously registered VTXO output (ZERO tree-signing key!).
+///
+/// `ephemeral_pk` is a mandatory non-identity 33-byte compressed curve point committed inside
+/// `OutBind/v3`, `OutputReceipt/v3`, `Proposal/v4`, and `EquivocationFraudProof`.
+/// Payments set `ephemeral_pk = e * G` (real stealth nonce); self-refreshes set self-stealth or
+/// a fresh random non-identity curve point so self-refreshes and payments are indistinguishable.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AnonOutputSpec {
     pub output_pubkey: Point,
     pub amount_sat: u64,
+    pub ephemeral_pk: Point,
 }
 
 /// Synchronous ASP-signed inclusion receipt returned at Phase 2 (crypto-agile signer `S`!).
@@ -339,11 +405,12 @@ pub struct OutputInclusionReceipt {
 impl OutputInclusionReceipt {
     pub fn digest(&self) -> [u8; 32] {
         tagged_hash(
-            "BarkShield/WS-Ark/OutputReceipt/v2",
+            "BarkShield/WS-Ark/OutputReceipt/v3",
             &[
                 &self.round_id.to_be_bytes(),
                 &self.attempt_seq.to_be_bytes(),
                 &self.output.output_pubkey.to_compressed_bytes(),
+                &self.output.ephemeral_pk.to_compressed_bytes(),
                 &self.output.amount_sat.to_be_bytes(),
                 &self.idempotency_nf,
             ],
@@ -351,7 +418,10 @@ impl OutputInclusionReceipt {
     }
 
     pub fn verify<S: ReceiptSigner>(&self, asp_receipt_pk: &[u8]) -> bool {
-        if self.output.amount_sat < P2TR_DUST_SAT || self.output.output_pubkey.is_identity() {
+        if self.output.amount_sat < P2TR_DUST_SAT
+            || self.output.output_pubkey.is_identity()
+            || self.output.ephemeral_pk.is_identity()
+        {
             return false;
         }
         S::verify_digest(asp_receipt_pk, &self.digest(), &self.asp_sig)
@@ -394,9 +464,10 @@ impl EquivocationFraudProof {
     }
 }
 
-/// Canonical `Proposal/v3` digest binding `(round_id, attempt_seq, tx_round_txid,
-/// vtxo_tree_root_txid, outputs)` so the ASP signature commits to the exact Bitcoin L1 round
-/// transaction and radix-4 VTXO tree root as well as every anonymous output!
+/// Canonical `Proposal/v4` digest binding `(round_id, attempt_seq, tx_round_txid,
+/// vtxo_tree_root_txid, outputs)` including every output's committed `ephemeral_pk`, so the ASP
+/// signature commits to the exact Bitcoin L1 round transaction, radix-4 VTXO tree root, and every
+/// anonymous output + stealth hint!
 pub fn proposal_digest(
     round_id: u64,
     attempt_seq: u32,
@@ -404,7 +475,7 @@ pub fn proposal_digest(
     vtxo_tree_root_txid: Txid,
     outputs: &[AnonOutputSpec],
 ) -> [u8; 32] {
-    let mut buf = Vec::with_capacity(12 + 64 + 4 + outputs.len() * 41);
+    let mut buf = Vec::with_capacity(12 + 64 + 4 + outputs.len() * 74);
     buf.extend_from_slice(&round_id.to_be_bytes());
     buf.extend_from_slice(&attempt_seq.to_be_bytes());
     buf.extend_from_slice(&tx_round_txid.to_byte_array());
@@ -412,9 +483,10 @@ pub fn proposal_digest(
     buf.extend_from_slice(&(outputs.len() as u32).to_be_bytes());
     for o in outputs {
         buf.extend_from_slice(&o.output_pubkey.to_compressed_bytes());
+        buf.extend_from_slice(&o.ephemeral_pk.to_compressed_bytes());
         buf.extend_from_slice(&o.amount_sat.to_be_bytes());
     }
-    tagged_hash("BarkShield/WS-Ark/Proposal/v3", &[&buf])
+    tagged_hash("BarkShield/WS-Ark/Proposal/v4", &[&buf])
 }
 
 /// Canonical digest signed by the ASP over every `BlameAbort` notice so clients can audit
@@ -945,7 +1017,7 @@ pub struct RoundProposal {
 }
 
 impl RoundProposal {
-    /// Canonical `Proposal/v3` digest committed by `self.asp_sig`.
+    /// Canonical `Proposal/v4` digest committed by `self.asp_sig`.
     pub fn digest(&self) -> [u8; 32] {
         proposal_digest(
             self.round_id,
@@ -1155,6 +1227,11 @@ pub struct WsArkCoordinator<G: PrimeGroup, S: ReceiptSigner> {
     /// Compressed public keys (and their negations) registered in prior aborted blame-round
     /// attempts — rejected on retry to prevent cross-attempt output intersection linking!
     pub prior_attempt_output_pks: HashSet<[u8; 33]>,
+    /// Compressed ephemeral stealth keys (and their negations) registered in prior aborted
+    /// blame-round attempts — rejected on retry to prevent cross-attempt hint linking!
+    pub prior_attempt_ephemeral_pks: HashSet<[u8; 33]>,
+    /// Optional global SNOT `cosignerd` cosigner public keys aggregated into every round tree.
+    pub global_cosign_pubkeys: Vec<Point>,
     pub registered_inputs: Vec<Phase1InputRegistration<G>>,
     pub spent_value_nullifiers: HashSet<Vec<u8>>,
     pub phase2_receipts:
@@ -1249,6 +1326,8 @@ impl<G: PrimeGroup, S: ReceiptSigner> WsArkCoordinator<G, S> {
             phase: RoundPhase::CollectingInputs,
             banned_vtxos,
             prior_attempt_output_pks: HashSet::new(),
+            prior_attempt_ephemeral_pks: HashSet::new(),
+            global_cosign_pubkeys: Vec::new(),
             registered_inputs: Vec::new(),
             spent_value_nullifiers: HashSet::new(),
             phase2_receipts: HashMap::new(),
@@ -1339,6 +1418,29 @@ impl<G: PrimeGroup, S: ReceiptSigner> WsArkCoordinator<G, S> {
         .expect("valid ASP secret key and non-exhausted ReceiptSigner for RoundParams")
     }
 
+    /// Configure optional global SNOT `cosignerd` cosigner public keys to aggregate alongside
+    /// `asp_l1_pk` and Phase-1 input cosigners in [`Self::build_proposal_with_funding`].
+    pub fn with_global_cosign_pubkeys(mut self, keys: Vec<Point>) -> Result<Self, &'static str> {
+        let mut seen_xonly = HashSet::<[u8; 32]>::with_capacity(1 + keys.len());
+        let (asp_xonly, _) = self
+            .asp_l1_pk
+            .to_xonly_with_parity()
+            .ok_or("ASP L1 pubkey cannot be identity")?;
+        seen_xonly.insert(asp_xonly);
+        for &pk in &keys {
+            let (xonly, _) = pk
+                .to_xonly_with_parity()
+                .ok_or("global cosigner pubkey cannot be identity")?;
+            if !seen_xonly.insert(xonly) {
+                return Err(
+                    "duplicate or negated global cosigner pubkey (or collides with ASP key)",
+                );
+            }
+        }
+        self.global_cosign_pubkeys = keys;
+        Ok(self)
+    }
+
     /// Convenience wrapper initializing a fresh Anti-DoS issuer key (`antidos_epoch = epoch.max(1)`)
     /// and compact [`RangeProofMode::Bulletproof51`].
     #[allow(clippy::too_many_arguments)]
@@ -1421,12 +1523,14 @@ impl<G: PrimeGroup, S: ReceiptSigner> WsArkCoordinator<G, S> {
         c
     }
 
-    /// Phase-2 KVAC context **cryptographically bound to `output_pubkey`** — prevents Tor-exit /
-    /// relay MITM front-running from hijacking Alice's Phase-2 `ValueReissueProof` to an attacker key!
-    pub fn phase2_context_for_output(&self, output_pubkey: Point) -> Vec<u8> {
-        let mut c = b"WS-Ark/Phase2/OutBind/v2/".to_vec();
+    /// Phase-2 KVAC context **cryptographically bound to `(output_pubkey, ephemeral_pk)`** —
+    /// prevents Tor-exit / relay MITM front-running from hijacking Alice's Phase-2
+    /// `ValueReissueProof` to an attacker key or dropping/mutating her stealth hint `ephemeral_pk`!
+    pub fn phase2_context_for_output(&self, output_pubkey: Point, ephemeral_pk: Point) -> Vec<u8> {
+        let mut c = b"WS-Ark/Phase2/OutBind/v3/".to_vec();
         c.extend_from_slice(&self.params.digest());
         c.extend_from_slice(&output_pubkey.to_compressed_bytes());
+        c.extend_from_slice(&ephemeral_pk.to_compressed_bytes());
         c
     }
 
@@ -1556,6 +1660,7 @@ impl<G: PrimeGroup, S: ReceiptSigner> WsArkCoordinator<G, S> {
         rng: &mut R,
         reissue: &ValueReissueProof<G>,
         output_pubkey: Point,
+        ephemeral_pk: Point,
     ) -> Result<(OutputInclusionReceipt, Vec<BlindIssueResponse<G>>), &'static str> {
         self.ensure_phase2_open()?;
 
@@ -1564,6 +1669,12 @@ impl<G: PrimeGroup, S: ReceiptSigner> WsArkCoordinator<G, S> {
             || output_pubkey == self.asp_l1_pk.neg()
         {
             return Err("invalid or rogue output pubkey");
+        }
+        if ephemeral_pk.is_identity()
+            || ephemeral_pk == self.asp_l1_pk
+            || ephemeral_pk == self.asp_l1_pk.neg()
+        {
+            return Err("invalid or rogue ephemeral stealth pubkey");
         }
         if reissue.inputs.is_empty() {
             return Err("empty KVAC inputs");
@@ -1584,9 +1695,9 @@ impl<G: PrimeGroup, S: ReceiptSigner> WsArkCoordinator<G, S> {
             }
         }
 
-        // ALWAYS verify `ValueReissueProof` bound to `output_pubkey` (defeats Tor-exit output
-        // hijacking AND unauthenticated idempotency receipt scraping!).
-        let ctx = self.phase2_context_for_output(output_pubkey);
+        // ALWAYS verify `ValueReissueProof` bound to `(output_pubkey, ephemeral_pk)` (defeats
+        // Tor-exit output hijacking, ephemeral hint substitution, AND receipt scraping!).
+        let ctx = self.phase2_context_for_output(output_pubkey, ephemeral_pk);
         verify_value_reissue(&self.gens, &self.kvac_value_sk, reissue, &ctx)?;
 
         let nf_set_key = canonical_nullifier_set_key(reissue)?;
@@ -1596,12 +1707,13 @@ impl<G: PrimeGroup, S: ReceiptSigner> WsArkCoordinator<G, S> {
         {
             if *cached_fp == fp
                 && existing_rcpt.output.output_pubkey == output_pubkey
+                && existing_rcpt.output.ephemeral_pk == ephemeral_pk
                 && existing_rcpt.output.amount_sat == reissue.public_out_sats
             {
                 return Ok((existing_rcpt.clone(), existing_resps.clone()));
             } else {
                 return Err(
-                    "double-spend attempt with different output or change on same nullifier set!",
+                    "double-spend attempt with different output, ephemeral_pk, or change on same nullifier set!",
                 );
             }
         }
@@ -1615,11 +1727,26 @@ impl<G: PrimeGroup, S: ReceiptSigner> WsArkCoordinator<G, S> {
             );
         }
         if self
+            .prior_attempt_ephemeral_pks
+            .contains(&ephemeral_pk.to_compressed_bytes())
+        {
+            return Err(
+                "ephemeral_pk reused from a prior aborted blame-round attempt (intersection-linkability rejected)",
+            );
+        }
+        if self
             .registered_outputs
             .iter()
             .any(|o| o.output_pubkey == output_pubkey || o.output_pubkey == output_pubkey.neg())
         {
             return Err("duplicate or negated anonymous output pubkey");
+        }
+        if self
+            .registered_outputs
+            .iter()
+            .any(|o| o.ephemeral_pk == ephemeral_pk || o.ephemeral_pk == ephemeral_pk.neg())
+        {
+            return Err("duplicate or negated ephemeral stealth pubkey");
         }
 
         let mut local_nfs = HashSet::new();
@@ -1649,6 +1776,7 @@ impl<G: PrimeGroup, S: ReceiptSigner> WsArkCoordinator<G, S> {
         let spec = AnonOutputSpec {
             output_pubkey,
             amount_sat: reissue.public_out_sats,
+            ephemeral_pk,
         };
         let idempotency_nf =
             tagged_hash("BarkShield/WS-Ark/IdempotencyNfSet/v1", &[&nf_set_key]).to_vec();
@@ -1755,7 +1883,7 @@ impl<G: PrimeGroup, S: ReceiptSigner> WsArkCoordinator<G, S> {
     /// - `self.registered_inputs.len() >= self.params.min_anon_set`,
     /// - `!self.registered_outputs.is_empty()`,
     /// - `tx_round.vsize() <= MAX_TRUC_V3_PARENT_VBYTES` (`10,000 vB` BIP-431 TRUC v3 parent limit),
-    /// - ASP signature over `Proposal/v3` binding `(round_id, attempt_seq, tx_round.compute_txid(),
+    /// - ASP signature over `Proposal/v4` binding `(round_id, attempt_seq, tx_round.compute_txid(),
     ///   vtxo_tree.root_tx.compute_txid(), outputs)`.
     pub fn build_proposal_with_funding<R: RngCore>(
         &mut self,
@@ -1772,12 +1900,13 @@ impl<G: PrimeGroup, S: ReceiptSigner> WsArkCoordinator<G, S> {
             return Err("cannot build RoundProposal with zero registered outputs");
         }
 
-        let mut cosigners = Vec::with_capacity(self.registered_inputs.len() + 1);
-        cosigners.push(self.asp_l1_pk);
-        for inp in &self.registered_inputs {
-            cosigners.push(inp.cosigner_pk);
-        }
-        let cosigner_ctx = KeyAggContext::aggregate_unique(cosigners)?;
+        let input_cosigner_pks: Vec<Point> =
+            self.registered_inputs.iter().map(|inp| inp.cosigner_pk).collect();
+        let cosigner_ctx = aggregate_tree_cosigners_with_global(
+            self.asp_l1_pk,
+            &input_cosigner_pks,
+            &self.global_cosign_pubkeys,
+        )?;
 
         let secp = Secp256k1::new();
         let internal_xonly =
@@ -2657,12 +2786,16 @@ impl<G: PrimeGroup, S: ReceiptSigner> WsArkCoordinator<G, S> {
         let digest = new_params.digest();
         new_params.asp_sig = self.receipt_signer.try_sign_digest(rng, &digest)?;
 
-        // Record every prior Phase-2 output_pubkey (and its negation) so retries reject reuse!
+        // Record every prior Phase-2 output_pubkey and ephemeral_pk (and negations) so retries reject reuse!
         for o in &self.registered_outputs {
             self.prior_attempt_output_pks
                 .insert(o.output_pubkey.to_compressed_bytes());
             self.prior_attempt_output_pks
                 .insert(o.output_pubkey.neg().to_compressed_bytes());
+            self.prior_attempt_ephemeral_pks
+                .insert(o.ephemeral_pk.to_compressed_bytes());
+            self.prior_attempt_ephemeral_pks
+                .insert(o.ephemeral_pk.neg().to_compressed_bytes());
         }
 
         self.banned_vtxos = next_banned;
@@ -2966,7 +3099,7 @@ pub fn client_sign_tree_partial(
 /// BEFORE releasing connector forfeit signatures!
 ///
 /// Independently verifies:
-/// 1. ASP signature on `Proposal/v3` (`proposal.digest()`).
+/// 1. ASP signature on `Proposal/v4` (`proposal.digest()`).
 /// 2. Exact BIP-327 recomputation of `proposal.cosigner_ctx` (`gacc == 1`, `tacc == 0`, ASP present,
 ///    and optional `expected_cosigner_pk` present) AND exact BIP-341 recomputation of
 ///    `proposal.batch_tap_tweak` against the canonical 1-leaf expiry Tapscript
@@ -3004,7 +3137,7 @@ pub fn verify_proposal_and_signed_tree<S: ReceiptSigner>(
         return Err("SignedVtxoTree round_id or attempt_seq mismatch against proposal");
     }
     if !S::verify_digest(asp_receipt_pk, &proposal.digest(), &proposal.asp_sig) {
-        return Err("invalid ASP Proposal/v3 signature");
+        return Err("invalid ASP Proposal/v4 signature");
     }
     if proposal.outputs.is_empty() {
         return Err("proposal contains zero outputs");

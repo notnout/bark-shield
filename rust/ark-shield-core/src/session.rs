@@ -10,7 +10,7 @@
 //! - [`PersistentWalletJournal`]: durable wallet taint inventory, MPP anti-hash-link guard state,
 //!   round phase machine, saved `OutputInclusionReceipt`s (for post-crash `EquivocationFraudProof`
 //!   publication), and active `EphemeralMailbox` wakeup prefixes.
-//! - [`bark_adapter`]: protocol-versioned integration surface aligned with `refs/bark` (`a706c9c`),
+//! - [`bark_adapter`]: protocol-versioned integration surface aligned with `bark` `v0.9.3+` (`02ccef15`),
 //!   including [`bark_adapter::BarkWalletPrivacyGuard`],
 //!   [`bark_adapter::InteractiveConnectorForfeitGate`] (pre-broadcast connector forfeit gate —
 //!   0 hostage deadlock, 0 server theft!),
@@ -939,10 +939,10 @@ impl<W: WalBackend> PersistentWalletJournal<W> {
 }
 
 // ============================================================================
-// 4. `bark_adapter`: Direct Integration Surface for `refs/bark` HEAD (`a706c9c`)
+// 4. `bark_adapter`: Direct Integration Surface for `bark` `v0.9.3+` (`02ccef15`)
 // ============================================================================
 
-/// Protocol-versioned integration adapter aligned with `refs/bark` HEAD (`a706c9c`).
+/// Protocol-versioned integration adapter aligned with `bark` `v0.9.3+` (`02ccef15`).
 pub mod bark_adapter {
     use std::collections::{HashMap, HashSet};
 
@@ -963,11 +963,11 @@ pub mod bark_adapter {
     /// Stock `captaind` default maximum outputs per round participation (`4`).
     pub const DEFAULT_MAX_ROUND_PARTICIPATION_OUTPUTS: usize = 4;
 
-    /// Additive protocol versions extending `refs/bark/server-rpc/src/pver.rs` (`PROTOCOL_VERSION_SCRIPT_ARKOOR = 6`).
+    /// Additive protocol versions extending `bark` (`02ccef15`, `server-rpc/src/pver.rs`, `PROTOCOL_VERSION_SCRIPT_ARKOOR = 6`).
     #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
     #[repr(u64)]
     pub enum BarkProtocolVersion {
-        /// Current `refs/bark` HEAD baseline (`PROTOCOL_VERSION_SCRIPT_ARKOOR = 6`).
+        /// Current `bark` (`02ccef15`) baseline (`PROTOCOL_VERSION_SCRIPT_ARKOOR = 6`).
         V6ScriptArkoor = 6,
         /// Additive 3rd `oneof` arm on `PrepareLightningReceiveClaimRequest.lightning_receive_anti_dos`.
         V7BlindedAntiDos = 7,
@@ -1016,13 +1016,17 @@ pub mod bark_adapter {
         }
     }
 
-    /// Enforces all PR-1 wallet privacy hygiene guards against `refs/bark`'s 3 verified key-reuse
-    /// paths, forbids `m/350'/2'` recovery mailbox uploads in Shield mode, and enforces stock
+    /// Enforces all PR-1 wallet privacy hygiene guards against `bark` (`02ccef15`)'s 3 verified
+    /// key-reuse paths, forbids `m/350'/2'` recovery mailbox uploads in Shield mode, blocks reuse
+    /// of static/previously-seen 33-byte `MailboxIdentifier(PublicKey)` values, and enforces stock
     /// `captaind`'s `max_round_participation_outputs` (default `4`) during canonical planning.
     pub struct BarkWalletPrivacyGuard {
         pub inventory: WalletInventory,
         pub shield_mode: bool,
         pub max_round_participation_outputs: usize,
+        /// Compressed 33-byte ephemeral mailbox identifiers (and their negations) already used
+        /// in interactive rounds or board registrations — rejected on reuse.
+        seen_ephemeral_mailboxes: HashSet<[u8; 33]>,
     }
 
     impl BarkWalletPrivacyGuard {
@@ -1031,6 +1035,7 @@ pub mod bark_adapter {
                 inventory,
                 shield_mode: true,
                 max_round_participation_outputs: DEFAULT_MAX_ROUND_PARTICIPATION_OUTPUTS,
+                seen_ephemeral_mailboxes: HashSet::new(),
             }
         }
 
@@ -1051,6 +1056,123 @@ pub mod bark_adapter {
             if self.shield_mode {
                 return Err(
                     "SHIELD MODE VIOLATION: recovery mailbox upload (m/350'/2' post_recovery_vtxo_ids) is forbidden in Bark-Shield privacy mode",
+                );
+            }
+            Ok(())
+        }
+
+        /// Validate a 33-byte compressed secp256k1 `MailboxIdentifier(PublicKey)` against the
+        /// persistent `static_mailbox_id` (`m/350'/1'`), its negation, identity/invalid encodings,
+        /// and cross-round/cross-board ephemeral reuse.
+        fn check_ephemeral_mailbox_id(
+            &mut self,
+            static_mailbox_id: &[u8; 33],
+            submitted_id: &[u8; 33],
+            context_label: &'static str,
+        ) -> Result<(), &'static str> {
+            let static_pt = Point::from_compressed_bytes(static_mailbox_id)
+                .ok_or("SHIELD MODE VIOLATION: invalid static 33-byte MailboxIdentifier pubkey")?;
+            if static_pt.is_identity() {
+                return Err("SHIELD MODE VIOLATION: static MailboxIdentifier cannot be identity");
+            }
+            if submitted_id == &[0u8; 33] {
+                return Err("SHIELD MODE VIOLATION: all-zero MailboxIdentifier is invalid");
+            }
+            let submitted_pt = Point::from_compressed_bytes(submitted_id).ok_or(
+                "SHIELD MODE VIOLATION: invalid compressed 33-byte MailboxIdentifier pubkey",
+            )?;
+            if submitted_pt.is_identity() {
+                return Err("SHIELD MODE VIOLATION: identity MailboxIdentifier is invalid");
+            }
+            if submitted_pt == static_pt || submitted_pt == static_pt.neg() {
+                return Err(context_label);
+            }
+            let comp = submitted_pt.to_compressed_bytes();
+            let neg_comp = submitted_pt.neg().to_compressed_bytes();
+            if self.seen_ephemeral_mailboxes.contains(&comp)
+                || self.seen_ephemeral_mailboxes.contains(&neg_comp)
+            {
+                return Err(
+                    "SHIELD MODE VIOLATION: ephemeral MailboxIdentifier reused across rounds or boards",
+                );
+            }
+            self.seen_ephemeral_mailboxes.insert(comp);
+            Ok(())
+        }
+
+        /// Block `bark` `v0.9.3+` (`6b9cbb35`, MR `!2978`) from sending the static `m/350'/1'`
+        /// 33-byte `unblinded_mailbox_id` (`MailboxIdentifier(PublicKey)`) inside interactive
+        /// `SubmitPaymentRequest` (field 5) or `fetch_finished_round` calls when Shield mode is on.
+        ///
+        /// Permits `None` (omitted) or a fresh single-use 33-byte ephemeral mailbox pubkey; rejects
+        /// all-zero/invalid encodings, `static_mailbox_id`, `-static_mailbox_id`, and reused IDs.
+        pub fn shield_mode_forbids_static_interactive_mailbox_id(
+            &mut self,
+            static_mailbox_id: &[u8; 33],
+            submitted_unblinded_mailbox_id: Option<&[u8; 33]>,
+        ) -> Result<(), &'static str> {
+            if !self.shield_mode {
+                return Ok(());
+            }
+            match submitted_unblinded_mailbox_id {
+                None => Ok(()),
+                Some(id) => self.check_ephemeral_mailbox_id(
+                    static_mailbox_id,
+                    id,
+                    "SHIELD MODE VIOLATION: interactive SubmitPaymentRequest / fetch_finished_round MUST NOT send static m/350'/1' MailboxIdentifier (or its negation); use None or a single-use ephemeral mailbox keypair",
+                ),
+            }
+        }
+
+        /// Gate `bark` `v0.9.3+` (`ae68a655`/`b4d3165e`, MR `!2986`) daemon auto-driven
+        /// `sync_pending_recovery()` / `catchup_recovery_vtxos()` calls (which retry
+        /// `m/350'/2'` `post_recovery_vtxo_ids` uploads in the background) once staged
+        /// private recovery (`GetRoundFilters` + seed-encrypted backup) is active.
+        pub fn shield_mode_forbids_daemon_recovery_catchup(
+            &self,
+            private_recovery_ready: bool,
+        ) -> Result<(), &'static str> {
+            if self.shield_mode && private_recovery_ready {
+                return Err(
+                    "SHIELD MODE VIOLATION: daemon sync_pending_recovery / catchup_recovery_vtxos (m/350'/2' post_recovery_vtxo_ids) is forbidden once staged private recovery is active",
+                );
+            }
+            Ok(())
+        }
+
+        /// Block `bark` `02ccef15` (`bark/src/actions/board.rs:240-255`) from registering a board
+        /// with the persistent wallet 33-byte unblinded `MailboxIdentifier(PublicKey)` (`m/350'/1'`)
+        /// or its negation — inspected **pre-blinding**, before `.to_blinded(...)`.
+        ///
+        /// Note: `board.rs:222` also calls `wallet.post_recovery_vtxo_ids([board.vtxo_id])`
+        /// (`m/350'/2'`), gated by [`Self::shield_mode_forbids_recovery_mailbox_upload`]; using a
+        /// throwaway board mailbox relies on `sync_pending_boards()` (`daemon/mod.rs:522`) polling
+        /// rather than `BoardVtxoCreated` mailbox push.
+        pub fn shield_mode_forbids_static_board_mailbox_id(
+            &mut self,
+            static_mailbox_id: &[u8; 33],
+            submitted_board_mailbox_id: &[u8; 33],
+        ) -> Result<(), &'static str> {
+            if !self.shield_mode {
+                return Ok(());
+            }
+            self.check_ephemeral_mailbox_id(
+                static_mailbox_id,
+                submitted_board_mailbox_id,
+                "SHIELD MODE VIOLATION: RegisterBoard MUST NOT send static m/350'/1' MailboxIdentifier (or its negation); inspect pre-blinding and use a throwaway ephemeral keypair",
+            )
+        }
+
+        /// Gate `bark` `02ccef15` (`bark/src/refresh/mod.rs:310-359`, `Wallet::flush_refresh_schedule*`)
+        /// automatic background delegated consolidation in Shield mode unless the caller explicitly
+        /// invokes the non-private offline expiry fallback.
+        pub fn shield_mode_forbids_auto_delegated_refresh(
+            &self,
+            is_explicit_expiry_fallback: bool,
+        ) -> Result<(), &'static str> {
+            if self.shield_mode && !is_explicit_expiry_fallback {
+                return Err(
+                    "SHIELD MODE VIOLATION: automatic delegated refresh consolidation is disabled in Shield mode (use interactive Blinded Rounds or explicit expiry fallback)",
                 );
             }
             Ok(())
@@ -1868,6 +1990,7 @@ mod tests {
         let alice_out = AnonOutputSpec {
             output_pubkey: Point::GENERATOR.smul(Scalar::random(&mut rng)),
             amount_sat: 50_000,
+            ephemeral_pk: Point::GENERATOR.smul(Scalar::random(&mut rng)),
         };
         let mut rcpt = OutputInclusionReceipt {
             round_id: 42,
@@ -1920,6 +2043,7 @@ mod tests {
         let bob_out = AnonOutputSpec {
             output_pubkey: Point::GENERATOR.smul(Scalar::random(&mut rng)),
             amount_sat: 50_000,
+            ephemeral_pk: Point::GENERATOR.smul(Scalar::random(&mut rng)),
         };
         coord.registered_outputs.push(bob_out.clone());
         let empty_tx = bitcoin::Transaction {

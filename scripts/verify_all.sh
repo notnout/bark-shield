@@ -2,11 +2,11 @@
 # Single-Command Reproducible Audit & Verification Gate for Bark-Shield.
 #
 # Executes all 5 verification gates in strict fail-fast order:
-#   1. Lean 4 build + refinement_oracle + compile-time AxiomAudit / AxiomCheck.lean (250 pure-Lean + optional 15 lean-vcv; 0 sorryAx, 0 Lean.ofReduceBool)
+#   1. Lean 4 build + refinement_oracle + compile-time AxiomAudit / AxiomCheck.lean (266 pure-Lean + optional 15 lean-vcv; 0 sorryAx, 0 Lean.ofReduceBool)
 #   2. Rust `-D warnings` release test/refinement/E2E/PQ/red-team/audit-regression/500-user/fuzz suite
-#   3. Re-export `spec/test_vectors.json` & run zero-dependency Python 3 cross-verifier (36 negative checks)
+#   3. Re-export `spec/test_vectors.json` & run zero-dependency Python 3 cross-verifier (42 negative checks)
 #   4. Isolated Stage-3 mobile Peak RAM sanity check (`bench_pq_prover 1` & `2`)
-#   5. Repository & CALLA Mermaid hygiene audit (zero personal paths, zero stale legacy identifiers, zero forbidden macros, zero broken links, zero hype words)
+#   5. Repository, CALLA Mermaid & 3-way domain-tag parity hygiene audit (zero personal paths, zero stale legacy identifiers, zero forbidden macros, zero broken links, zero hype words)
 
 set -euo pipefail
 
@@ -39,10 +39,10 @@ echo "  Bark-Shield Reproducible Audit & Verification Gate"
 echo "========================================================================"
 
 # ----------------------------------------------------------------------------
-# Step 1: Lean 4 Build, Native Oracle & Strict Axiom Footprint Audit (250 + 15 VCV-io)
+# Step 1: Lean 4 Build, Native Oracle & Strict Axiom Footprint Audit (266 + 15 VCV-io)
 # ----------------------------------------------------------------------------
 echo ""
-echo "[Step 1/5] Lean 4 build + refinement_oracle + AxiomCheck.lean (250 theorems, compile-time AxiomAudit, 0 sorryAx, 0 Lean.ofReduceBool)..."
+echo "[Step 1/5] Lean 4 build + refinement_oracle + AxiomCheck.lean (266 theorems, compile-time AxiomAudit, 0 sorryAx, 0 Lean.ofReduceBool)..."
 (
     cd "$LEAN_DIR"
     lake build
@@ -74,13 +74,13 @@ for name, axs, _ in entries:
         if extra:
             bad.append((name, sorted(extra)))
 
-if len(entries) != 250:
-    print(f"ERROR: Expected exactly 250 audited Lean theorems, found {len(entries)}", file=sys.stderr)
+if len(entries) != 266:
+    print(f"ERROR: Expected exactly 266 audited Lean theorems, found {len(entries)}", file=sys.stderr)
     sys.exit(1)
 if bad:
     print(f"ERROR: Non-standard Lean axioms detected: {bad}", file=sys.stderr)
     sys.exit(1)
-print(f"[PASS] Step 1a: Pure Lean 4 build + refinement_oracle green; {len(entries)}/250 audited theorems clean (0 sorryAx, 0 Lean.ofReduceBool).")
+print(f"[PASS] Step 1a: Pure Lean 4 build + refinement_oracle green; {len(entries)}/266 audited theorems clean (0 sorryAx, 0 Lean.ofReduceBool).")
 PYEOF
 )
 
@@ -131,7 +131,7 @@ fi
 # Step 2: Rust `-D warnings` Release Test/Refinement/Audit/Fuzz Suite
 # ----------------------------------------------------------------------------
 echo ""
-echo "[Step 2/5] Rust RUSTFLAGS='-D warnings' cargo test (verified-core + ark-shield-core + 17,500-case Lean oracle diff)..."
+echo "[Step 2/5] Rust RUSTFLAGS='-D warnings' cargo test (verified-core + ark-shield-core + 19,500-case Lean oracle diff)..."
 (
     cd "$VERIFIED_CORE_DIR"
     VC_ARGS=()
@@ -144,7 +144,7 @@ echo "[Step 2/5] Rust RUSTFLAGS='-D warnings' cargo test (verified-core + ark-sh
     RUSTFLAGS="-D warnings" cargo test "${CARGO_ARGS[@]}" --lib --no-default-features --release
     RUSTFLAGS="-D warnings" cargo check "${CARGO_ARGS[@]}" --release --all-targets
     RUSTFLAGS="-D warnings" cargo test "${CARGO_ARGS[@]}" --release
-    echo "[PASS] Step 2: Rust release tests (11 verified-core + 62 ark-shield-core incl. 23 audit regressions & 17,500 Lean diff checks; --no-default-features 9/9 lib tests clean) green with -D warnings."
+    echo "[PASS] Step 2: Rust release tests (13 verified-core + 68 ark-shield-core incl. 28 audit regressions & 19,500 Lean diff checks; --no-default-features 9/9 lib tests clean) green with -D warnings."
 )
 
 # ----------------------------------------------------------------------------
@@ -245,7 +245,7 @@ md_link_rx = re.compile(r"!?\[[^\]\n]*\]\(([^)\n]+)\)")
 # Prefer git ls-files when inside a git repository; fall back to clean directory walk otherwise.
 files = []
 git_res = subprocess.run(
-    ["git", "-C", str(root), "ls-files"],
+    ["git", "-C", str(root), "ls-files", "--cached", "--others", "--exclude-standard"],
     capture_output=True,
     text=True,
     check=False,
@@ -341,13 +341,33 @@ vec_path = root / "spec" / "test_vectors.json"
 with vec_path.open("r", encoding="utf-8") as fh:
     json.load(fh)
 
+# Automated 3-way "BarkShield/..." domain-separation tag parity audit (Rust src == Spec == Lean)
+rust_tags = set()
+for rs_path in (root / "rust" / "ark-shield-core" / "src").rglob("*.rs"):
+    rs_code = re.sub(r"//.*", "", rs_path.read_text(encoding="utf-8"))
+    for tag in re.findall(r'"(BarkShield/[A-Za-z0-9_/-]+)"', rs_code):
+        rust_tags.add(tag)
+
+spec_text = (root / "spec" / "BARK-SHIELD-SPEC.md").read_text(encoding="utf-8")
+spec_tags = set(re.findall(r'[`"](BarkShield/[A-Za-z0-9_/-]+)[`"]', spec_text))
+
+lean_text = (root / "lean" / "ArkPrivacyLean" / "TranscriptFraming.lean").read_text(encoding="utf-8")
+lean_tags = set(re.findall(r'"(BarkShield/[A-Za-z0-9_/-]+)"', lean_text))
+
+if rust_tags != lean_tags or rust_tags != spec_tags:
+    violations.append(
+        f"3-way BarkShield domain-tag drift: "
+        f"rust-lean={sorted(rust_tags - lean_tags)}, lean-rust={sorted(lean_tags - rust_tags)}, "
+        f"rust-spec={sorted(rust_tags - spec_tags)}, spec-rust={sorted(spec_tags - rust_tags)}"
+    )
+
 if violations:
     print("HYGIENE CHECK FAILED:", file=sys.stderr)
     for v in violations:
         print(f"  - {v}", file=sys.stderr)
     sys.exit(1)
 
-print(f"[PASS] Step 5: Repository hygiene clean across {len(files)} source/doc files (0 violations).")
+print(f"[PASS] Step 5: Repository hygiene clean across {len(files)} source/doc files; 3-way domain-tag parity OK ({len(rust_tags)} tags, 0 violations).")
 PYEOF
 
 echo ""

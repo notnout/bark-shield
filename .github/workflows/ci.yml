@@ -43,7 +43,7 @@ jobs:
           elan toolchain install "$TOOLCHAIN"
           (cd lean && lean --version)
 
-      - name: Build Lean 4 proofs, native oracle & audit 250 theorems
+      - name: Build Lean 4 proofs, native oracle & audit 266 theorems
         working-directory: lean
         run: |
           lake build
@@ -70,8 +70,8 @@ jobs:
               for n, axs, _ in entries
               if axs and ({a.strip() for a in axs.split(",") if a.strip()} - allowed)
           ]
-          assert len(entries) == 250 and not bad, (len(entries), bad)
-          print(f"Lean 4 axiom audit passed ({len(entries)}/250 theorems clean).")
+          assert len(entries) == 266 and not bad, (len(entries), bad)
+          print(f"Lean 4 axiom audit passed ({len(entries)}/266 theorems clean).")
           PYEOF
 
       - name: Upload compiled Lean 4 refinement oracle
@@ -117,7 +117,7 @@ jobs:
 
       - name: Run full release test, audit regression, red-team, 500-user sim, PQ WHIR-STARK & fuzz/chaos suite
         working-directory: rust/ark-shield-core
-        run: cargo test --locked --release -- --skip lean_refinement_differential_suite_15k
+        run: cargo test --locked --release -- --skip lean_refinement_differential_suite
 
       - name: Re-export canonical test vectors & cross-verify in pure Python 3
         run: |
@@ -137,7 +137,7 @@ jobs:
           fi
 
   lean-rust-refinement-diff:
-    name: Rust <-> Lean 4 Executable Differential Refinement (17,500 Cases)
+    name: Rust <-> Lean 4 Executable Differential Refinement (19,500 Cases)
     needs: lean-formal-verification
     runs-on: ubuntu-latest
     env:
@@ -169,7 +169,7 @@ jobs:
           restore-keys: |
             cargo-${{ runner.os }}-
 
-      - name: Run 17,500-case Rust <-> Lean 4 differential refinement suite
+      - name: Run 19,500-case Rust <-> Lean 4 differential refinement suite
         working-directory: rust/ark-shield-core
         run: cargo test --locked --release --test lean_refinement_diff -- --nocapture
 
@@ -332,9 +332,23 @@ jobs:
           with (root / "spec" / "test_vectors.json").open("r", encoding="utf-8") as fh:
               json.load(fh)
 
+          rust_tags = set()
+          for rs_path in (root / "rust" / "ark-shield-core" / "src").rglob("*.rs"):
+              rs_code = re.sub(r"//.*", "", rs_path.read_text(encoding="utf-8"))
+              for tag in re.findall(r'"(BarkShield/[A-Za-z0-9_/-]+)"', rs_code):
+                  rust_tags.add(tag)
+          spec_tags = set(re.findall(r'[`"](BarkShield/[A-Za-z0-9_/-]+)[`"]', (root / "spec" / "BARK-SHIELD-SPEC.md").read_text(encoding="utf-8")))
+          lean_tags = set(re.findall(r'"(BarkShield/[A-Za-z0-9_/-]+)"', (root / "lean" / "ArkPrivacyLean" / "TranscriptFraming.lean").read_text(encoding="utf-8")))
+          if rust_tags != lean_tags or rust_tags != spec_tags:
+              violations.append(
+                  f"3-way BarkShield domain-tag drift: "
+                  f"rust-lean={sorted(rust_tags - lean_tags)}, lean-rust={sorted(lean_tags - rust_tags)}, "
+                  f"rust-spec={sorted(rust_tags - spec_tags)}, spec-rust={sorted(spec_tags - rust_tags)}"
+              )
+
           if violations:
               for v in violations:
                   print(f"HYGIENE VIOLATION: {v}", file=sys.stderr)
               sys.exit(1)
-          print(f"Repository hygiene clean across {len(files)} tracked source/doc files.")
+          print(f"Repository hygiene clean across {len(files)} tracked source/doc files ({len(rust_tags)} tags synced 3-way).")
           PYEOF

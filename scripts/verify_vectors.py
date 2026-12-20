@@ -34,7 +34,7 @@ Independently verifies all canonical vector families plus adversarial negative t
        + negative tamper tests,
      - Independent 9-equation `HonestIssue/v2` NIZK (`verify_honest_issue_nizk`) + negative tampers,
      - Updated `RoundParams` (`1,782 B`, `RoundParams/v5` committing `ppm_per_1000_blocks`,
-       `vtxo_exit_delta`, and `wakeup_prefix_bits`) & `OutputInclusionReceipt` (`1,560 B`)
+       `vtxo_exit_delta`, and `wakeup_prefix_bits`) & `OutputInclusionReceipt` (`1,593 B`, `OutputReceipt/v3`)
        SHRINCS height-11 verification.
   6. Independent Pure-Python KoalaBear F_{p^5} WHIR-PCS + Transcript + Sumcheck-Transition Verifier
      (`BSPQ` v1 proof; sparse R1CS/LogUp circuit relation `M(r_w)*v_w + pub_coeff*pub_total == sc3_reduced_rhs`
@@ -4192,7 +4192,7 @@ def verify_section_5(vectors: Dict[str, object]) -> int:
     ), "AggBP51 (m=4) accepted tampered commits[2]!"
 
     # 5D. Updated `RoundParams` (1,782 B, `RoundParams/v5` committing ppm_per_1000_blocks,
-    #     vtxo_exit_delta & wakeup_prefix_bits) & `OutputInclusionReceipt` (1,560 B) SHRINCS height-11 verification
+    #     vtxo_exit_delta & wakeup_prefix_bits) & `OutputInclusionReceipt` (1,593 B, OutputReceipt/v3) SHRINCS height-11 verification
     rp_bytes = bytes.fromhex(bp["wire_round_params_hex"])
     assert len(rp_bytes) == 1782, f"expected 1,782 B RoundParams/v5, got {len(rp_bytes)}"
     rp = WireReader(rp_bytes, framed=True)
@@ -4252,28 +4252,47 @@ def verify_section_5(vectors: Dict[str, object]) -> int:
     assert shrincs_verify(rp_asp_pk, rp_digest, rp_asp_sig), "RoundParams/v5 SHRINCS sig invalid!"
 
     rc_bytes = bytes.fromhex(bp["wire_receipt_hex"])
-    assert len(rc_bytes) == 1560, f"expected 1,560 B OutputInclusionReceipt, got {len(rc_bytes)}"
+    assert len(rc_bytes) == 1593, f"expected 1,593 B OutputInclusionReceipt, got {len(rc_bytes)}"
     rc = WireReader(rc_bytes, framed=True)
     rc_round_id = rc.read_u64()
     rc_attempt_seq = rc.read_u32()
     rc_out_pk = rc.read_secp_point_bytes()
     rc_amt = rc.read_u64()
+    rc_eph_pk = rc.read_secp_point_bytes()
     rc_nf = rc.read_bytes()
     rc_sig = rc.read_bytes()
     rc.ensure_eof()
     assert rc_round_id == rp_round_id and rc_attempt_seq == rp_attempt_seq
     assert rc_amt >= 330 and len(rc_sig) == SHRINCS_STATEFUL_SIG_BYTES == 1461
+    assert SECP256K1.decompress(rc_eph_pk) is not None, "OutputInclusionReceipt ephemeral_pk invalid!"
     rc_digest = tagged_hash(
-        "BarkShield/WS-Ark/OutputReceipt/v2",
+        "BarkShield/WS-Ark/OutputReceipt/v3",
         [
             struct.pack(">Q", rc_round_id),
             struct.pack(">I", rc_attempt_seq),
             rc_out_pk,
+            rc_eph_pk,
             struct.pack(">Q", rc_amt),
             rc_nf,
         ],
     )
-    assert shrincs_verify(rp_asp_pk, rc_digest, rc_sig), "OutputInclusionReceipt SHRINCS sig invalid!"
+    assert shrincs_verify(rp_asp_pk, rc_digest, rc_sig), "OutputInclusionReceipt/v3 SHRINCS sig invalid!"
+    # Negative tamper check: mutating ephemeral_pk MUST invalidate OutputReceipt/v3 signature!
+    rc_eph_pt = SECP256K1.decompress(rc_eph_pk)
+    assert rc_eph_pt is not None
+    rc_eph_bad = SECP256K1.compress(SECP256K1.add(rc_eph_pt, SECP_G))
+    rc_digest_bad = tagged_hash(
+        "BarkShield/WS-Ark/OutputReceipt/v3",
+        [
+            struct.pack(">Q", rc_round_id),
+            struct.pack(">I", rc_attempt_seq),
+            rc_out_pk,
+            rc_eph_bad,
+            struct.pack(">Q", rc_amt),
+            rc_nf,
+        ],
+    )
+    assert not shrincs_verify(rp_asp_pk, rc_digest_bad, rc_sig), "SECURITY FAILURE: OutputReceipt/v3 accepted mutated ephemeral_pk!"
 
     # 5E. FULL Cryptographic Verification: `ValueReissueProof` (`wire_reissue_compact_hex`, 1,725 B)
     pp_reader = WireReader(bytes.fromhex(bp["kvac_pp_hex"]), framed=True)
@@ -4383,9 +4402,9 @@ def verify_section_5(vectors: Dict[str, object]) -> int:
         f"       - KVAC ValueReissueProof (1,725 B): Show MAC + BlindReq + OutEq + Balance + embedded BP51 PASS; 4/4 tampers rejected\n"
         f"       - KVAC 9-equation HonestIssue/v2 NIZK: PASS; 2/2 tampers rejected (rogue pp.x1_pub + s_bx1)\n"
         f"       - RoundParams (1,782 B, v5 digest with ppm_per_1000={rp_ppm_per_1000}, exit_delta={rp_vtxo_exit_delta}, wakeup_bits={rp_wakeup_prefix_bits}) "
-        f"& OutputInclusionReceipt (1,560 B): SHRINCS height-11 sigs verified"
+        f"& OutputInclusionReceipt (1,593 B, OutputReceipt/v3 incl. ephemeral_pk): SHRINCS height-11 sigs verified; 1/1 eph_pk tamper rejected"
     )
-    return 5 + 3 + 2 + 3 + 4 + 2
+    return 5 + 3 + 2 + 3 + 4 + 2 + 1
 
 
 def verify_section_6(vectors: Dict[str, object]) -> int:
@@ -4507,6 +4526,324 @@ def verify_section_6(vectors: Dict[str, object]) -> int:
     return len(reject_reasons)
 
 
+def verify_section_7(vectors: Dict[str, object]) -> int:
+    t0 = time.perf_counter()
+    vec = vectors["stealth_and_mod500_vector"]  # type: ignore[index]
+    tag = str(vec["tag"])  # type: ignore[index]
+    assert tag == "BarkShield/Stealth/v2", tag
+    output_idx = int(vec["output_idx"])  # type: ignore[index]
+    idx_be = struct.pack(">I", output_idx)
+
+    def framed_xof_sha256_py(protocol_id: str, out_len: int, label: str, parts: List[bytes]) -> bytes:
+        q = bytearray()
+        for raw in (protocol_id.encode("utf-8"), label.encode("utf-8")):
+            q.extend(len(raw).to_bytes(8, "big"))
+            q.extend(raw)
+        q.extend(out_len.to_bytes(8, "big"))
+        for part in parts:
+            q.extend(len(part).to_bytes(8, "big"))
+            q.extend(part)
+        out = bytearray()
+        ctr = 0
+        while len(out) < out_len:
+            blk = hashlib.sha256(ctr.to_bytes(8, "big") + bytes(q)).digest()
+            take = min(32, out_len - len(out))
+            out.extend(blk[:take])
+            ctr += 1
+        return bytes(out)
+
+    def parse_bshield1(raw: str, curve: PrimeCurve) -> Tuple[Tuple[int, int], Tuple[int, int]]:
+        if not raw.startswith("bshield1:"):
+            raise ValueError("bad prefix")
+        parts = raw[len("bshield1:") :].split(":")
+        if len(parts) != 2:
+            raise ValueError("bad parts")
+        expected_hex_len = curve.plen * 2
+        for h in parts:
+            if len(h) != expected_hex_len or any(c not in "0123456789abcdef" for c in h):
+                raise ValueError("non-canonical hex (must be exact-length lowercase hex)")
+        b0 = bytes.fromhex(parts[0])
+        b1 = bytes.fromhex(parts[1])
+        p0 = curve.decompress(b0, allow_identity=False)
+        p1 = curve.decompress(b1, allow_identity=False)
+        assert p0 is not None and p1 is not None
+        return p0, p1
+
+    def encode_bshield1(p0: Tuple[int, int], p1: Tuple[int, int], curve: PrimeCurve) -> str:
+        return f"bshield1:{curve.compress(p0).hex()}:{curve.compress(p1).hex()}"
+
+    scan_sk = int(vec["scan_sk_hex"], 16)  # type: ignore[index]
+    spend_sk = int(vec["spend_sk_hex"], 16)  # type: ignore[index]
+    eph_sk = int(vec["ephemeral_sk_hex"], 16)  # type: ignore[index]
+    assert 0 < scan_sk < SECP_N and 0 < spend_sk < SECP_N and 0 < eph_sk < SECP_N
+    addr = str(vec["bshield1_address"])  # type: ignore[index]
+
+    scan_pk, spend_pk = parse_bshield1(addr, SECP256K1)
+    assert encode_bshield1(scan_pk, spend_pk, SECP256K1) == addr
+    assert SECP256K1.smul(scan_sk, SECP_G) == scan_pk
+    assert SECP256K1.smul(spend_sk, SECP_G) == spend_pk
+
+    eph_bytes = bytes.fromhex(vec["ephemeral_pk_hex"])  # type: ignore[index]
+    eph_pk = SECP256K1.decompress(eph_bytes, allow_identity=False)
+    out_pk = SECP256K1.decompress(bytes.fromhex(vec["output_pk_hex"]), allow_identity=False)  # type: ignore[index]
+    assert eph_pk is not None and out_pk is not None
+    assert SECP256K1.smul(eph_sk, SECP_G) == eph_pk
+
+    shared_s = SECP256K1.smul(eph_sk, scan_pk)
+    shared_r = SECP256K1.smul(scan_sk, eph_pk)
+    assert shared_s is not None and shared_s == shared_r
+    shared_bytes = SECP256K1.compress(shared_s)
+    assert shared_bytes.hex() == vec["shared_point_hex"]  # type: ignore[index]
+    spend_bytes = SECP256K1.compress(spend_pk)
+
+    tweak = SECP256K1.hash_to_scalar(tag, [b"secp256k1", shared_bytes, eph_bytes, spend_bytes, idx_be])
+    assert 0 < tweak < SECP_N
+    assert f"{tweak:064x}" == vec["tweak_hex"]  # type: ignore[index]
+    assert SECP256K1.add(spend_pk, SECP256K1.smul(tweak, SECP_G)) == out_pk
+
+    rec_sk = (spend_sk + tweak) % SECP_N
+    assert 0 < rec_sk < SECP_N
+    assert f"{rec_sk:064x}" == vec["recovered_spend_sk_hex"]  # type: ignore[index]
+    assert SECP256K1.smul(rec_sk, SECP_G) == out_pk
+
+    out_xonly = bytes.fromhex(vec["output_xonly_hex"])  # type: ignore[index]
+    assert out_xonly == out_pk[0].to_bytes(32, "big")
+    msg32 = bytes.fromhex(vec["msg_hex"])  # type: ignore[index]
+    sig64 = bytes.fromhex(vec["bip340_sig_hex"])  # type: ignore[index]
+    assert bip340_verify(out_xonly, msg32, sig64), "stealth BIP-340 signature failed"
+
+    # NIST P-521 context-bound stealth vector (66-byte framed XOF "BarkShield/v1", "BarkShield/Stealth/v2")
+    p521_vec = vec["p521_stealth"]  # type: ignore[index]
+    assert p521_vec["curve"] == "NIST-P521"  # type: ignore[index]
+    p521_idx = int(p521_vec["output_idx"])  # type: ignore[index]
+    p521_idx_be = struct.pack(">I", p521_idx)
+    p521_scan_sk = int(p521_vec["scan_sk_hex"], 16)  # type: ignore[index]
+    p521_spend_sk = int(p521_vec["spend_sk_hex"], 16)  # type: ignore[index]
+    p521_eph_sk = int(p521_vec["ephemeral_sk_hex"], 16)  # type: ignore[index]
+    assert 0 < p521_scan_sk < P521_N and 0 < p521_spend_sk < P521_N and 0 < p521_eph_sk < P521_N
+    p521_addr = str(p521_vec["bshield1_address"])  # type: ignore[index]
+    p521_scan_pk, p521_spend_pk = parse_bshield1(p521_addr, NIST_P521)
+    assert encode_bshield1(p521_scan_pk, p521_spend_pk, NIST_P521) == p521_addr
+    assert NIST_P521.smul(p521_scan_sk, P521_G) == p521_scan_pk
+    assert NIST_P521.smul(p521_spend_sk, P521_G) == p521_spend_pk
+    p521_eph_bytes = bytes.fromhex(p521_vec["ephemeral_pk_hex"])  # type: ignore[index]
+    p521_eph_pk = NIST_P521.decompress(p521_eph_bytes, allow_identity=False)
+    p521_out_pk = NIST_P521.decompress(bytes.fromhex(p521_vec["output_pk_hex"]), allow_identity=False)  # type: ignore[index]
+    assert p521_eph_pk is not None and p521_out_pk is not None
+    assert NIST_P521.smul(p521_eph_sk, P521_G) == p521_eph_pk
+    p521_shared_s = NIST_P521.smul(p521_eph_sk, p521_scan_pk)
+    p521_shared_r = NIST_P521.smul(p521_scan_sk, p521_eph_pk)
+    assert p521_shared_s is not None and p521_shared_s == p521_shared_r
+    p521_shared_bytes = NIST_P521.compress(p521_shared_s)
+    assert p521_shared_bytes.hex() == p521_vec["shared_point_hex"]  # type: ignore[index]
+    p521_spend_bytes = NIST_P521.compress(p521_spend_pk)
+    p521_tweak_raw = framed_xof_sha256_py(
+        "BarkShield/v1", 66, tag,
+        [b"NIST-P521", p521_shared_bytes, p521_eph_bytes, p521_spend_bytes, p521_idx_be],
+    )
+    p521_tweak = int.from_bytes(p521_tweak_raw, "big") % P521_N
+    assert 0 < p521_tweak < P521_N
+    assert p521_tweak.to_bytes(66, "big").hex() == p521_vec["tweak_hex"]  # type: ignore[index]
+    assert NIST_P521.add(p521_spend_pk, NIST_P521.smul(p521_tweak, P521_G)) == p521_out_pk
+    p521_rec_sk = (p521_spend_sk + p521_tweak) % P521_N
+    assert 0 < p521_rec_sk < P521_N
+    assert p521_rec_sk.to_bytes(66, "big").hex() == p521_vec["recovered_spend_sk_hex"]  # type: ignore[index]
+    assert NIST_P521.smul(p521_rec_sk, P521_G) == p521_out_pk
+
+    palette_list = [int(x) for x in vectors["canonical_denom_vectors"]["palette_sat"]]  # type: ignore[index]
+    palette = set(palette_list)
+
+    def plan_canonical_denoms_py(amount_sat: int, max_outputs: int) -> Tuple[List[int], int]:
+        out: List[int] = []
+        rem = amount_sat
+        for d in palette_list:
+            while len(out) < max_outputs and rem >= d:
+                out.append(d)
+                rem -= d
+        return out, rem
+
+    def plan_pr1_stock_refresh_py(amount_sat: int, max_outputs: int) -> Tuple[List[int], Optional[int]]:
+        if max_outputs == 0 or amount_sat == 0:
+            return [], None
+        if max_outputs == 1:
+            outs, rem = plan_canonical_denoms_py(amount_sat, 1)
+            return (outs, None) if rem == 0 else ([], amount_sat)
+        full_outs, full_rem = plan_canonical_denoms_py(amount_sat, max_outputs)
+        if full_rem == 0:
+            return full_outs, None
+        clean_cap = max_outputs - 1
+        outs, rem = plan_canonical_denoms_py(amount_sat, clean_cap)
+        if rem >= 330:
+            return outs, rem
+        if not outs:
+            return [], amount_sat
+        last_d = outs.pop()
+        cleanable = last_d + rem - 330
+        sub_outs, sub_rem = plan_canonical_denoms_py(cleanable, clean_cap - len(outs))
+        outs.extend(sub_outs)
+        return outs, sub_rem + 330
+
+    def plan_arbitrary_blinded_send_py(
+        total_in: int, amt: int, max_out: int, policy: str
+    ) -> Optional[Tuple[List[int], Optional[int], List[int], Optional[int], int]]:
+        if max_out == 0 or amt < 330 or total_in < amt or total_in % 500 != 0:
+            return None
+        rc, rq = plan_pr1_stock_refresh_py(amt, max_out)
+        chg = total_in - amt
+        if chg == 0:
+            return rc, rq, [], None, 0
+        if policy == "ExactWithQuarantinedChange":
+            if chg < 330:
+                return rc, rq, [], None, chg
+            cc, cq = plan_pr1_stock_refresh_py(chg, max_out)
+            return rc, rq, cc, cq, 0
+        if policy == "Phase2UnredeemedBurn":
+            cc, rem = plan_canonical_denoms_py(chg, max_out)
+            if rem >= 500:
+                return None
+            return rc, rq, cc, None, rem
+        raise ValueError(f"unknown policy {policy}")
+
+    def count_pairs(outs: Sequence[int]) -> int:
+        odds = [x % 500 for x in outs if x % 500 != 0]
+        c = 0
+        for i in range(len(odds)):
+            for j in range(i + 1, len(odds)):
+                if (odds[i] + odds[j]) % 500 == 0:
+                    c += 1
+        return c
+
+    # Non-canonical 500-multiples and 0 MUST NOT trigger false-positive mod-500 pairs
+    assert count_pairs([1500, 3000]) == 0
+    assert count_pairs([0, 0]) == 0
+
+    def check_plan(name: str, policy: str, expect_pairs: int, expect_chg_q_none: bool) -> None:
+        p = vec[name]  # type: ignore[index]
+        rc = [int(x) for x in p["recip_clean"]]  # type: ignore[index]
+        rq = p["recip_quarantined"]  # type: ignore[index]
+        cc = [int(x) for x in p["change_clean"]]  # type: ignore[index]
+        cq = p["change_quarantined"]  # type: ignore[index]
+        burn = int(p["phase2_unredeemed_burn_sat"])  # type: ignore[index]
+        total_in = int(p["total_clean_in_sat"])  # type: ignore[index]
+        amt = int(p["amount_sat"])  # type: ignore[index]
+        recomputed = plan_arbitrary_blinded_send_py(total_in, amt, 16, policy)
+        assert recomputed == (rc, rq, cc, cq, burn), f"plan mismatch for {name}: {recomputed}"
+        assert total_in % 500 == 0 and burn < 500
+        assert rq is None or int(rq) >= 330
+        assert cq is None or int(cq) >= 330
+        assert all(x in palette for x in rc) and all(x in palette for x in cc)
+        assert sum(rc) + (int(rq) if rq is not None else 0) == amt
+        assert (cq is None) == expect_chg_q_none
+        if policy == "Phase2UnredeemedBurn":
+            assert burn == (total_in - amt) % 500
+        all_outs = rc + ([int(rq)] if rq is not None else []) + cc + ([int(cq)] if cq is not None else [])
+        assert sum(all_outs) + burn == total_in
+        pairs = count_pairs(all_outs)
+        assert pairs == expect_pairs == int(p["mod500_complement_pairs"])  # type: ignore[index]
+
+    check_plan("arbitrary_send_6123_exact", "ExactWithQuarantinedChange", 1, False)
+    check_plan("arbitrary_send_6123_phase2_burn", "Phase2UnredeemedBurn", 0, True)
+    check_plan("arbitrary_send_9800_exact", "ExactWithQuarantinedChange", 1, False)
+
+    # Tight-cap Phase2UnredeemedBurn MUST fail closed (None) instead of burning >= 500 sat
+    tc = vec["arbitrary_send_tight_cap_rejected"]  # type: ignore[index]
+    assert tc["expected_result"] is None  # type: ignore[index]
+    assert (
+        plan_arbitrary_blinded_send_py(
+            int(tc["total_clean_in_sat"]),  # type: ignore[index]
+            int(tc["amount_sat"]),  # type: ignore[index]
+            int(tc["max_outputs_per_side"]),  # type: ignore[index]
+            str(tc["policy"]),  # type: ignore[index]
+        )
+        is None
+    )
+
+    # Phase-1 fee burn anti-pattern identity (read from JSON vector)
+    p1_ap = vec["phase1_fee_burn_anti_pattern"]  # type: ignore[index]
+    p1_in = int(p1_ap["total_clean_in_sat"])  # type: ignore[index]
+    p1_amt = int(p1_ap["amount_sat"])  # type: ignore[index]
+    p1_fee = int(p1_ap["phase1_fee_sat"])  # type: ignore[index]
+    p1_net = int(p1_ap["phase1_net_sat"])  # type: ignore[index]
+    p1_odd = int(p1_ap["recip_odd_sat"])  # type: ignore[index]
+    p1_res = int(p1_ap["shared_residue_mod500"])  # type: ignore[index]
+    assert p1_fee == (p1_in - p1_amt) % 500
+    assert p1_net == p1_in - p1_fee
+    assert p1_net % 500 == p1_odd % 500 == p1_res
+
+    # Negative tamper checks
+    neg = 0
+    # (a) Wrong scan_sk must fail stealth detection
+    wrong_shared = SECP256K1.smul((scan_sk + 1) % SECP_N, eph_pk)
+    assert wrong_shared is not None
+    wrong_tweak = SECP256K1.hash_to_scalar(
+        tag, [b"secp256k1", SECP256K1.compress(wrong_shared), eph_bytes, spend_bytes, idx_be]
+    )
+    assert SECP256K1.add(spend_pk, SECP256K1.smul(wrong_tweak, SECP_G)) != out_pk
+    neg += 1
+
+    # (b) Tampered ephemeral_pk must fail stealth detection
+    bad_eph = SECP256K1.add(eph_pk, SECP_G)
+    assert bad_eph is not None
+    bad_shared = SECP256K1.smul(scan_sk, bad_eph)
+    assert bad_shared is not None
+    bad_tweak = SECP256K1.hash_to_scalar(
+        tag, [b"secp256k1", SECP256K1.compress(bad_shared), SECP256K1.compress(bad_eph), spend_bytes, idx_be]
+    )
+    assert SECP256K1.add(spend_pk, SECP256K1.smul(bad_tweak, SECP_G)) != out_pk
+    neg += 1
+
+    # (c) On-curve tampered key (out_pk + G).x, tampered sig64, and tampered msg32 must fail BIP-340
+    oncurve_bad_pk = SECP256K1.add(out_pk, SECP_G)
+    assert oncurve_bad_pk is not None
+    assert not bip340_verify(oncurve_bad_pk[0].to_bytes(32, "big"), msg32, sig64)
+    bad_sig = bytes([sig64[0] ^ 0x01]) + sig64[1:]
+    bad_msg = bytes([msg32[0] ^ 0x01]) + msg32[1:]
+    assert not bip340_verify(out_xonly, msg32, bad_sig)
+    assert not bip340_verify(out_xonly, bad_msg, sig64)
+    neg += 1
+
+    # (d) Malformed / non-canonical bshield1: addresses rejected (identity, uppercase, whitespace, wrong prefix, extra ':')
+    for bad_addr in [
+        "bshield1:02aa:02bb",
+        "ark1pfoo",
+        "bshield1:02aa:02bb:02cc",
+        "bshield1:" + ("00" * 33) + ":" + spend_bytes.hex(),
+        addr.upper(),
+        " " + addr,
+        addr + "\n",
+    ]:
+        rejected = False
+        try:
+            parse_bshield1(bad_addr, SECP256K1)
+        except ValueError:
+            rejected = True
+        assert rejected, f"bshield1 accepted malformed input: {bad_addr!r}"
+    neg += 1
+
+    # (e) Tampered output_idx must fail stealth detection on both secp256k1 and NIST P-521
+    idx_bad_be = struct.pack(">I", output_idx + 1)
+    tweak_bad_idx = SECP256K1.hash_to_scalar(
+        tag, [b"secp256k1", shared_bytes, eph_bytes, spend_bytes, idx_bad_be]
+    )
+    assert SECP256K1.add(spend_pk, SECP256K1.smul(tweak_bad_idx, SECP_G)) != out_pk
+    p521_tweak_bad_idx = int.from_bytes(
+        framed_xof_sha256_py(
+            "BarkShield/v1", 66, tag,
+            [b"NIST-P521", p521_shared_bytes, p521_eph_bytes, p521_spend_bytes, struct.pack(">I", p521_idx + 1)],
+        ),
+        "big",
+    ) % P521_N
+    assert NIST_P521.add(p521_spend_pk, NIST_P521.smul(p521_tweak_bad_idx, P521_G)) != p521_out_pk
+    neg += 1
+
+    ms = (time.perf_counter() - t0) * 1000.0
+    print(
+        f"[PASS] 7. ECDH Stealth/v2 (secp256k1 + NIST P-521) & Mod-500 Complement Law ({ms:.1f} ms): "
+        f"DH symmetry, context-bound tweak, framed 66 B XOF, BIP-340 sig, exact plans + tight-cap fail-closed, {neg}/{neg} negative tamper checks PASS"
+    )
+    return neg
+
+
 def main() -> int:
     default_path = pathlib.Path(__file__).resolve().parent.parent / "spec" / "test_vectors.json"
     vec_path = pathlib.Path(sys.argv[1]) if len(sys.argv) > 1 else default_path
@@ -4522,8 +4859,9 @@ def main() -> int:
     neg_total += verify_section_4(vectors)
     neg_total += verify_section_5(vectors)
     neg_total += verify_section_6(vectors)
+    neg_total += verify_section_7(vectors)
     total_ms = (time.perf_counter() - t_all) * 1000.0
-    print(f"=== ALL 6 SECTIONS + {neg_total} NEGATIVE TAMPER CHECKS PASSED ({total_ms:.1f} ms) ===")
+    print(f"=== ALL 7 SECTIONS + {neg_total} NEGATIVE TAMPER CHECKS PASSED ({total_ms:.1f} ms) ===")
     return 0
 
 

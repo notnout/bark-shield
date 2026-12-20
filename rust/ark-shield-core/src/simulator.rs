@@ -195,7 +195,7 @@ struct SimUser {
     ln_event_ids: Vec<usize>,
     /// Last unwashed change event id (used by StockBark / DogPack when co-spending change!).
     last_unquarantined_change_event: Option<usize>,
-    /// Persistent pubkey reused in StockBark's `arkoor` change bug (`pay.rs:77`).
+    /// Persistent pubkey reused in StockBark's `arkoor` change bug (`pay.rs:79`).
     reused_pk: Point,
 }
 
@@ -644,7 +644,7 @@ pub fn run_500_user_simulation(cfg: &SimConfig, mode: ProtocolMode) -> SimReport
                     }
                 }
                 users[uid].last_unquarantined_change_event = Some(ev_id);
-                let _ = users[uid].reused_pk; // models bark `pay.rs:77` reuse
+                let _ = users[uid].reused_pk; // models bark `pay.rs:79` reuse
             }
 
             // Colluding `ASP + 20% LN Router` Payment -> Ark Origin Deanonymization!

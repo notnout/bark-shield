@@ -18,6 +18,11 @@ pub trait PrimeScalar: Copy + Clone + Debug + PartialEq + Eq + Zeroize + Sized {
     fn from_u64(v: u64) -> Self;
     fn random<R: RngCore>(rng: &mut R) -> Self;
     fn hash_to_scalar(tag: &str, parts: &[&[u8]]) -> Self;
+    /// Length-prefixed, output-length-bound XOF hash-to-scalar (defaults to `hash_to_scalar`;
+    /// overridden on `P521Scalar` to use 66-byte `framed_xof_sha256("BarkShield/v1", 66, ...)`).
+    fn hash_to_scalar_framed(tag: &str, parts: &[&[u8]]) -> Self {
+        Self::hash_to_scalar(tag, parts)
+    }
     fn is_zero(self) -> bool;
     fn add(self, rhs: Self) -> Self;
     fn sub(self, rhs: Self) -> Self;

@@ -83,6 +83,14 @@ impl Drop for TempDirGuard {
     }
 }
 
+
+fn test_det_eph(pk: Point) -> Point {
+    let mut b = pk.to_compressed_bytes();
+    b[0] ^= 0x01;
+    let s = Scalar::hash_to_scalar("BarkShield/TestEph", &[&b]);
+    Point::GENERATOR.smul(if s.is_zero() { Scalar::ONE } else { s })
+}
+
 #[test]
 fn test_redteam_kvac_duplicate_nullifier_item_cap_and_revealed_bypass() {
     let mut rng = StdRng::seed_from_u64(0xE101_2026);
@@ -268,7 +276,7 @@ fn test_redteam_ws_ark_hijack_forfeit_forgery_dust_rogue_keys_and_nonce_cancel()
     // EXPLOIT 1: Tor-Exit Phase-2 Output-Pubkey Hijacking!
     let alice_pk = Point::GENERATOR.smul(Scalar::random(&mut rng));
     let attacker_pk = Point::GENERATOR.smul(Scalar::random(&mut rng));
-    let alice_ctx = coord.phase2_context_for_output(alice_pk);
+    let alice_ctx = coord.phase2_context_for_output(alice_pk, test_det_eph(alice_pk));
     let chg_ser = Scalar::random(&mut rng);
     let (alice_reissue, _) = prove_value_reissue_compact(
         &mut rng,
@@ -283,14 +291,14 @@ fn test_redteam_ws_ark_hijack_forfeit_forgery_dust_rogue_keys_and_nonce_cancel()
     .unwrap();
     assert!(
         coord
-            .register_anonymous_output(&mut rng, &alice_reissue, attacker_pk)
+            .register_anonymous_output(&mut rng, &alice_reissue, attacker_pk, test_det_eph(attacker_pk))
             .is_err(),
         "Phase-2 output-pubkey context binding MUST defeat Tor-exit output hijacking!"
     );
 
     // EXPLOIT 6B: Dust output (< P2A_DUST_SAT) & rogue output pubkeys (±asp_l1_pk) -> REJECTED!
     let dust_pk = Point::GENERATOR.smul(Scalar::random(&mut rng));
-    let dust_ctx = coord.phase2_context_for_output(dust_pk);
+    let dust_ctx = coord.phase2_context_for_output(dust_pk, test_det_eph(dust_pk));
     let dust_ser = Scalar::random(&mut rng);
     let (dust_reissue, _) = prove_value_reissue_compact(
         &mut rng,
@@ -304,10 +312,10 @@ fn test_redteam_ws_ark_hijack_forfeit_forgery_dust_rogue_keys_and_nonce_cancel()
     )
     .unwrap();
     assert!(coord
-        .register_anonymous_output(&mut rng, &dust_reissue, dust_pk)
+        .register_anonymous_output(&mut rng, &dust_reissue, dust_pk, test_det_eph(dust_pk))
         .is_err());
     for rogue_out in [Point::IDENTITY, coord.asp_l1_pk, coord.asp_l1_pk.neg()] {
-        let rctx = coord.phase2_context_for_output(rogue_out);
+        let rctx = coord.phase2_context_for_output(rogue_out, test_det_eph(rogue_out));
         let (rr, _) = prove_value_reissue_compact(
             &mut rng,
             &coord.gens,
@@ -320,17 +328,17 @@ fn test_redteam_ws_ark_hijack_forfeit_forgery_dust_rogue_keys_and_nonce_cancel()
         )
         .unwrap();
         assert!(coord
-            .register_anonymous_output(&mut rng, &rr, rogue_out)
+            .register_anonymous_output(&mut rng, &rr, rogue_out, test_det_eph(rogue_out))
             .is_err());
     }
 
     // Honest Alice registers cleanly + EXPLOIT 8 (idempotency returns cached change_resps & blocks forged retry!)
     let (rcpt0, resps0) = coord
-        .register_anonymous_output(&mut rng, &alice_reissue, alice_pk)
+        .register_anonymous_output(&mut rng, &alice_reissue, alice_pk, test_det_eph(alice_pk))
         .unwrap();
     assert_eq!(resps0.len(), 1);
     let (rcpt0_retry, resps0_retry) = coord
-        .register_anonymous_output(&mut rng, &alice_reissue, alice_pk)
+        .register_anonymous_output(&mut rng, &alice_reissue, alice_pk, test_det_eph(alice_pk))
         .unwrap();
     assert_eq!(rcpt0, rcpt0_retry);
     assert_eq!(
@@ -342,7 +350,7 @@ fn test_redteam_ws_ark_hijack_forfeit_forgery_dust_rogue_keys_and_nonce_cancel()
     forged_retry.bal_s_rho = forged_retry.bal_s_rho.add(Scalar::ONE);
     assert!(
         coord
-            .register_anonymous_output(&mut rng, &forged_retry, alice_pk)
+            .register_anonymous_output(&mut rng, &forged_retry, alice_pk, test_det_eph(alice_pk))
             .is_err(),
         "Corrupted proof retry MUST NOT scrape cached receipt!"
     );
@@ -360,12 +368,12 @@ fn test_redteam_ws_ark_hijack_forfeit_forgery_dust_rogue_keys_and_nonce_cancel()
     )
     .unwrap();
     assert!(coord
-        .register_anonymous_output(&mut rng, &dup_pk_reissue, alice_pk)
+        .register_anonymous_output(&mut rng, &dup_pk_reissue, alice_pk, test_det_eph(alice_pk))
         .is_err());
 
     // User 1 registers cleanly under a distinct key
     let bob_pk = Point::GENERATOR.smul(Scalar::random(&mut rng));
-    let bob_ctx = coord.phase2_context_for_output(bob_pk);
+    let bob_ctx = coord.phase2_context_for_output(bob_pk, test_det_eph(bob_pk));
     let (bob_reissue, _) = prove_value_reissue_compact(
         &mut rng,
         &coord.gens,
@@ -378,7 +386,7 @@ fn test_redteam_ws_ark_hijack_forfeit_forgery_dust_rogue_keys_and_nonce_cancel()
     )
     .unwrap();
     coord
-        .register_anonymous_output(&mut rng, &bob_reissue, bob_pk)
+        .register_anonymous_output(&mut rng, &bob_reissue, bob_pk, test_det_eph(bob_pk))
         .unwrap();
 
     let proposal = coord.build_proposal(&mut rng).unwrap();
@@ -513,7 +521,7 @@ fn test_redteam_ws_ark_hijack_forfeit_forgery_dust_rogue_keys_and_nonce_cancel()
     }
     for u in &users2 {
         let out_pk = Point::GENERATOR.smul(Scalar::random(&mut rng));
-        let p2_ctx = coord2.phase2_context_for_output(out_pk);
+        let p2_ctx = coord2.phase2_context_for_output(out_pk, test_det_eph(out_pk));
         let (reissue, _) = prove_value_reissue_compact(
             &mut rng,
             &coord2.gens,
@@ -526,7 +534,7 @@ fn test_redteam_ws_ark_hijack_forfeit_forgery_dust_rogue_keys_and_nonce_cancel()
         )
         .unwrap();
         coord2
-            .register_anonymous_output(&mut rng, &reissue, out_pk)
+            .register_anonymous_output(&mut rng, &reissue, out_pk, test_det_eph(out_pk))
             .unwrap();
     }
     let proposal2 = coord2.build_proposal(&mut rng).unwrap();
@@ -850,7 +858,7 @@ fn test_redteam_pass2_zero_amount_framing_phase_barrier_fee_leak_and_mode_homoge
 
     // 1. Attempting to register `public_out_sats == 0` in `register_anonymous_output` MUST FAIL!
     let dummy_pk = Point::GENERATOR.smul(Scalar::random(&mut rng));
-    let dummy_ctx = coord.phase2_context_for_output(dummy_pk);
+    let dummy_ctx = coord.phase2_context_for_output(dummy_pk, test_det_eph(dummy_pk));
     let zero_s1 = Scalar::random(&mut rng);
     let zero_s2 = Scalar::random(&mut rng);
     let (zero_out_reissue, _) = prove_value_reissue_compact(
@@ -866,7 +874,7 @@ fn test_redteam_pass2_zero_amount_framing_phase_barrier_fee_leak_and_mode_homoge
     .unwrap();
     assert!(
         coord
-            .register_anonymous_output(&mut rng, &zero_out_reissue, dummy_pk)
+            .register_anonymous_output(&mut rng, &zero_out_reissue, dummy_pk, test_det_eph(dummy_pk))
             .is_err(),
         "register_anonymous_output MUST reject amount_sat == 0 (blocks EquivocationFraudProof framing)!"
     );
@@ -878,6 +886,7 @@ fn test_redteam_pass2_zero_amount_framing_phase_barrier_fee_leak_and_mode_homoge
         output: AnonOutputSpec {
             output_pubkey: dummy_pk,
             amount_sat: 0,
+            ephemeral_pk: test_det_eph(dummy_pk),
         },
         idempotency_nf: vec![0xAA; 33],
         asp_sig: Vec::new(),
@@ -892,7 +901,7 @@ fn test_redteam_pass2_zero_amount_framing_phase_barrier_fee_leak_and_mode_homoge
 
     // 2. Non-zero Phase-2 `fee_sats` leak MUST be REJECTED!
     let pk_fee = Point::GENERATOR.smul(Scalar::random(&mut rng));
-    let ctx_fee = coord.phase2_context_for_output(pk_fee);
+    let ctx_fee = coord.phase2_context_for_output(pk_fee, test_det_eph(pk_fee));
     let (fee_reissue, _) = prove_value_reissue_compact(
         &mut rng,
         &coord.gens,
@@ -906,14 +915,14 @@ fn test_redteam_pass2_zero_amount_framing_phase_barrier_fee_leak_and_mode_homoge
     .unwrap();
     assert!(
         coord
-            .register_anonymous_output(&mut rng, &fee_reissue, pk_fee)
+            .register_anonymous_output(&mut rng, &fee_reissue, pk_fee, test_det_eph(pk_fee))
             .is_err(),
         "Phase-2 coordinator MUST reject fee_sats != 0 to prevent residual fee fingerprinting!"
     );
 
     // 3. Range-proof mode mismatch (Aos51 in Bulletproof51 round) MUST be REJECTED!
     let pk_aos = Point::GENERATOR.smul(Scalar::random(&mut rng));
-    let ctx_aos = coord.phase2_context_for_output(pk_aos);
+    let ctx_aos = coord.phase2_context_for_output(pk_aos, test_det_eph(pk_aos));
     let aos_ser = Scalar::random(&mut rng);
     let (aos_reissue, _) = prove_value_reissue(
         &mut rng,
@@ -928,7 +937,7 @@ fn test_redteam_pass2_zero_amount_framing_phase_barrier_fee_leak_and_mode_homoge
     .unwrap();
     assert!(
         coord
-            .register_anonymous_output(&mut rng, &aos_reissue, pk_aos)
+            .register_anonymous_output(&mut rng, &aos_reissue, pk_aos, test_det_eph(pk_aos))
             .is_err(),
         "Phase-2 coordinator MUST enforce homogeneous params.range_proof_mode!"
     );
@@ -973,7 +982,7 @@ fn test_redteam_pass2_zero_amount_framing_phase_barrier_fee_leak_and_mode_homoge
     )
     .unwrap();
     let out_pk = Point::GENERATOR.smul(Scalar::random(&mut rng));
-    let out_ctx = coord.phase2_context_for_output(out_pk);
+    let out_ctx = coord.phase2_context_for_output(out_pk, test_det_eph(out_pk));
     let (spend_split, _) = prove_value_reissue_compact(
         &mut rng,
         &coord.gens,
@@ -986,7 +995,7 @@ fn test_redteam_pass2_zero_amount_framing_phase_barrier_fee_leak_and_mode_homoge
     )
     .unwrap();
     let (rcpt, _) = coord
-        .register_anonymous_output(&mut rng, &spend_split, out_pk)
+        .register_anonymous_output(&mut rng, &spend_split, out_pk, test_det_eph(out_pk))
         .unwrap();
     assert!(rcpt.verify::<Bip340SchnorrSigner>(&coord.params.asp_receipt_pk));
     assert_eq!(rcpt.output.amount_sat, 60_000);
@@ -1212,7 +1221,7 @@ fn test_redteam_pass2_bip327_nonce_cancellation_dos_and_signed_blame_abort() {
 
     for u in &users {
         let out_pk = Point::GENERATOR.smul(Scalar::random(&mut rng));
-        let p2_ctx = coord.phase2_context_for_output(out_pk);
+        let p2_ctx = coord.phase2_context_for_output(out_pk, test_det_eph(out_pk));
         let (reissue, _) = prove_value_reissue_compact(
             &mut rng,
             &coord.gens,
@@ -1225,7 +1234,7 @@ fn test_redteam_pass2_bip327_nonce_cancellation_dos_and_signed_blame_abort() {
         )
         .unwrap();
         coord
-            .register_anonymous_output(&mut rng, &reissue, out_pk)
+            .register_anonymous_output(&mut rng, &reissue, out_pk, test_det_eph(out_pk))
             .unwrap();
     }
 
@@ -1368,7 +1377,7 @@ fn test_redteam_pass2_bip327_nonce_cancellation_dos_and_signed_blame_abort() {
         }
         for cred in &creds_b {
             let out_pk = Point::GENERATOR.smul(Scalar::random(&mut rng));
-            let p2_ctx = coord_b.phase2_context_for_output(out_pk);
+            let p2_ctx = coord_b.phase2_context_for_output(out_pk, test_det_eph(out_pk));
             let (reissue, _) = prove_value_reissue_compact(
                 &mut rng,
                 &coord_b.gens,
@@ -1381,7 +1390,7 @@ fn test_redteam_pass2_bip327_nonce_cancellation_dos_and_signed_blame_abort() {
             )
             .unwrap();
             coord_b
-                .register_anonymous_output(&mut rng, &reissue, out_pk)
+                .register_anonymous_output(&mut rng, &reissue, out_pk, test_det_eph(out_pk))
                 .unwrap();
         }
         let proposal_b = coord_b.build_proposal(&mut rng).unwrap();
@@ -1785,7 +1794,7 @@ fn test_redteam_pass2_aggregated_bulletproof51_m1_m2_m4_and_ws_ark_mode() {
 
     // Split 200,000 sat into 4 hidden change creds (m=4 -> 820 B aggregated proof!) + 50,000 public!
     let out_pk = Point::GENERATOR.smul(Scalar::random(&mut rng));
-    let p2_ctx = coord.phase2_context_for_output(out_pk);
+    let p2_ctx = coord.phase2_context_for_output(out_pk, test_det_eph(out_pk));
     let s_a = Scalar::random(&mut rng);
     let s_b = Scalar::random(&mut rng);
     let s_c = Scalar::random(&mut rng);
@@ -1803,7 +1812,7 @@ fn test_redteam_pass2_aggregated_bulletproof51_m1_m2_m4_and_ws_ark_mode() {
     .unwrap();
     assert_eq!(agg_reissue.agg_bulletproof.as_ref().unwrap().to_bytes().len(), 820);
     let (rcpt, chg_resps) = coord
-        .register_anonymous_output(&mut rng, &agg_reissue, out_pk)
+        .register_anonymous_output(&mut rng, &agg_reissue, out_pk, test_det_eph(out_pk))
         .unwrap();
     assert!(rcpt.verify::<Bip340SchnorrSigner>(&coord.params.asp_receipt_pk));
     assert_eq!(chg_resps.len(), 4);

@@ -673,11 +673,13 @@ fn run_ws_ark_e2e_round<G: PrimeGroup, S: ReceiptSigner>(
     for u in &mut users {
         let out_pk1 = Point::GENERATOR.smul(Scalar::random(&mut rng));
         let out_pk2 = Point::GENERATOR.smul(Scalar::random(&mut rng));
+        let eph_pk1 = Point::GENERATOR.smul(Scalar::random(&mut rng));
+        let eph_pk2 = Point::GENERATOR.smul(Scalar::random(&mut rng));
         let chg_serial = G::Scalar::random(&mut rng);
-        let p2_ctx1 = coord.phase2_context_for_output(out_pk1);
-        let p2_ctx2 = coord.phase2_context_for_output(out_pk2);
+        let p2_ctx1 = coord.phase2_context_for_output(out_pk1, eph_pk1);
+        let p2_ctx2 = coord.phase2_context_for_output(out_pk2, eph_pk2);
 
-        // Split 100k -> 50k public output + 50k hidden credential (bound to `out_pk1`!)
+        // Split 100k -> 50k public output + 50k hidden credential (bound to `(out_pk1, eph_pk1)`!)
         let (reissue1, chg_states) = prove_value_reissue_compact(
             &mut rng,
             &coord.gens,
@@ -690,23 +692,26 @@ fn run_ws_ark_e2e_round<G: PrimeGroup, S: ReceiptSigner>(
         )
         .unwrap();
         let (rcpt1, chg_resps) = coord
-            .register_anonymous_output(&mut rng, &reissue1, out_pk1)
+            .register_anonymous_output(&mut rng, &reissue1, out_pk1, eph_pk1)
             .unwrap();
         assert!(rcpt1.verify::<S>(&coord.params.asp_receipt_pk));
 
         // Test crash/retry idempotency: exact retry returns SAME receipt AND cached change_resps!
         let (rcpt1_retry, chg_resps_retry) = coord
-            .register_anonymous_output(&mut rng, &reissue1, out_pk1)
+            .register_anonymous_output(&mut rng, &reissue1, out_pk1, eph_pk1)
             .unwrap();
         assert_eq!(rcpt1, rcpt1_retry);
         assert_eq!(chg_resps_retry.len(), chg_resps.len());
-        // Attempting to hijack `reissue1` to a DIFFERENT pubkey MUST FAIL!
+        // Attempting to hijack `reissue1` to a DIFFERENT pubkey or ephemeral_pk MUST FAIL!
         let rogue_pk = Point::GENERATOR.smul(Scalar::random(&mut rng));
         assert!(coord
-            .register_anonymous_output(&mut rng, &reissue1, rogue_pk)
+            .register_anonymous_output(&mut rng, &reissue1, rogue_pk, eph_pk1)
+            .is_err());
+        assert!(coord
+            .register_anonymous_output(&mut rng, &reissue1, out_pk1, rogue_pk)
             .is_err());
 
-        // Redeem the 50k hidden credential over a SECOND anonymous circuit (bound to `out_pk2`!)
+        // Redeem the 50k hidden credential over a SECOND anonymous circuit (bound to `(out_pk2, eph_pk2)`!)
         let cred_50k = user_verify_and_unblind(
             &coord.gens,
             &val_pp,
@@ -728,7 +733,7 @@ fn run_ws_ark_e2e_round<G: PrimeGroup, S: ReceiptSigner>(
         )
         .unwrap();
         let (rcpt2, _) = coord
-            .register_anonymous_output(&mut rng, &reissue2, out_pk2)
+            .register_anonymous_output(&mut rng, &reissue2, out_pk2, eph_pk2)
             .unwrap();
         assert!(rcpt2.verify::<S>(&coord.params.asp_receipt_pk));
 
@@ -979,7 +984,8 @@ fn test_ws_ark_adversarial_blame_and_equivocation_fraud_proof() {
     let mut receipts = Vec::new();
     for cred in &creds {
         let out_pk = Point::GENERATOR.smul(Scalar::random(&mut rng));
-        let p2_ctx = coord.phase2_context_for_output(out_pk);
+        let eph_pk = Point::GENERATOR.smul(Scalar::random(&mut rng));
+        let p2_ctx = coord.phase2_context_for_output(out_pk, eph_pk);
         let (reissue, _) = prove_value_reissue_compact(
             &mut rng,
             &coord.gens,
@@ -992,7 +998,7 @@ fn test_ws_ark_adversarial_blame_and_equivocation_fraud_proof() {
         )
         .unwrap();
         let (rcpt, _) = coord
-            .register_anonymous_output(&mut rng, &reissue, out_pk)
+            .register_anonymous_output(&mut rng, &reissue, out_pk, eph_pk)
             .unwrap();
         receipts.push(rcpt);
     }
@@ -1277,7 +1283,7 @@ fn test_wallet_quarantine_mpp_guard_entropy_and_wakeup() {
     let v2 = inv.select_for_ln_send(50_000, "gw-external-2", pay_hash, false).unwrap();
     assert_eq!(v2.taint, VtxoTaint::Clean);
 
-    // Change key reuse guard (fixes bark pay.rs:77!)
+    // Change key reuse guard (fixes bark pay.rs:79!)
     assert!(inv.record_ln_change([9u8; 32], 26_581, pk_c1, pk_c1).is_err());
     let fresh_chg_pk = Point::GENERATOR.smul(Scalar::random(&mut rng));
     inv.record_ln_change([9u8; 32], 26_581, fresh_chg_pk, pk_c1).unwrap();

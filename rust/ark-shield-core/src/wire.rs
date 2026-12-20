@@ -934,12 +934,14 @@ impl CanonicalWire for AnonOutputSpec {
     fn encode_body(&self, w: &mut WireWriter) {
         w.write_secp_point(self.output_pubkey);
         w.write_u64(self.amount_sat);
+        w.write_secp_point(self.ephemeral_pk);
     }
 
     fn decode_body(r: &mut WireReader<'_>) -> Result<Self, &'static str> {
         Ok(Self {
             output_pubkey: r.read_secp_point_nonzero()?,
             amount_sat: r.read_u64()?,
+            ephemeral_pk: r.read_secp_point_nonzero()?,
         })
     }
 }
@@ -1583,6 +1585,7 @@ mod tests {
         let out_spec = AnonOutputSpec {
             output_pubkey: Point::GENERATOR.smul(Scalar::random(&mut rng)),
             amount_sat: 50_000,
+            ephemeral_pk: Point::GENERATOR.smul(Scalar::random(&mut rng)),
         };
         assert_eq!(
             AnonOutputSpec::from_wire_bytes(&out_spec.to_wire_bytes()).unwrap(),
@@ -1605,6 +1608,7 @@ mod tests {
         let other_out = AnonOutputSpec {
             output_pubkey: Point::GENERATOR.smul(Scalar::random(&mut rng)),
             amount_sat: 20_000,
+            ephemeral_pk: Point::GENERATOR.smul(Scalar::random(&mut rng)),
         };
         let tx_round_txid = Txid::from_byte_array([0x41; 32]);
         let tree_root_txid = Txid::from_byte_array([0x42; 32]);

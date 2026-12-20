@@ -19,6 +19,8 @@ import ArkPrivacyLean.ZeroKnowledgeSimulation
 import ArkPrivacyLean.CompositionSecurity
 import ArkPrivacyLean.TranscriptFraming
 import ArkPrivacyLean.WideScalarBias
+import ArkPrivacyLean.StealthAddress
+import ArkPrivacyLean.ArbitraryAmountPrivacy
 import ArkPrivacyLean.ToyNonVacuity
 import ArkPrivacyLean.AxiomAudit
 import ArkPrivacyLean.AxiomCheck

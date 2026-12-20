@@ -31,6 +31,8 @@ import ArkPrivacyLean.CompositionSecurity
 import ArkPrivacyLean.P521OrderPrimeCert
 import ArkPrivacyLean.TranscriptFraming
 import ArkPrivacyLean.WideScalarBias
+import ArkPrivacyLean.StealthAddress
+import ArkPrivacyLean.ArbitraryAmountPrivacy
 import ArkPrivacyLean.ToyNonVacuity
 import ArkPrivacyLean.AxiomAudit
 
@@ -291,6 +293,23 @@ import ArkPrivacyLean.AxiomAudit
 #print axioms ArkPrivacy.ToyNonVacuity.toy_p521_end_to_end_privacy_nonvacuous
 #print axioms ArkPrivacy.ToyNonVacuity.toy_ptlc_three_regime_nonvacuous
 #print axioms ArkPrivacy.ToyNonVacuity.toy_p521_packed_adaptor_nonvacuous
+#print axioms ArkPrivacy.ToyNonVacuity.toy_secp256k1_stealth_ddh_nonvacuous
+#print axioms ArkPrivacy.ToyNonVacuity.toy_p521_stealth_ddh_nonvacuous
+-- ECDH Stealth Addresses (`bshield1:...`), Mod-500 Complement Law & Arbitrary Send Refinement
+#print axioms ArkPrivacy.Stealth.stealth_dh_completeness
+#print axioms ArkPrivacy.Stealth.stealth_view_only_detection
+#print axioms ArkPrivacy.Stealth.stealth_unlinkability_random_tweak_uniform
+#print axioms ArkPrivacy.Stealth.stealth_ecdh_indistinguishable_le_ddh
+#print axioms ArkPrivacy.Stealth.secp256k1_stealth_dh_completeness
+#print axioms ArkPrivacy.Stealth.p521_stealth_dh_completeness
+#print axioms ArkPrivacy.Stealth.secp256k1_stealth_unlinkability_le_ddh
+#print axioms ArkPrivacy.Stealth.p521_stealth_unlinkability_le_ddh
+#print axioms ArkPrivacy.Stealth.intra_ark_stealth_severs_htlc_correlation
+#print axioms ArkPrivacy.ArbitraryAmount.clean_inputs_exact_arbitrary_send_forces_mod500_complement
+#print axioms ArkPrivacy.ArbitraryAmount.phase1_fee_burn_leaks_mod500_to_phase2
+#print axioms ArkPrivacy.ArbitraryAmount.phase2_unredeemed_burn_eliminates_sender_odd_leaf
+#print axioms ArkPrivacy.ArbitraryAmount.canonical_amount_zero_odd_zero_burn
+#print axioms ArkPrivacy.RustRefinement.rust_arbitrary_send_conservation_and_policy
 
 -- Compile-Time Axiom Gate (`lake build` fails immediately on sorryAx / native_decide / custom axioms)
 open Lean Elab Command in
@@ -544,7 +563,23 @@ run_cmd ArkPrivacy.AxiomAudit.assertStandardAxioms [
   ``ArkPrivacy.ToyNonVacuity.toy_secp256k1_end_to_end_privacy_nonvacuous,
   ``ArkPrivacy.ToyNonVacuity.toy_p521_end_to_end_privacy_nonvacuous,
   ``ArkPrivacy.ToyNonVacuity.toy_ptlc_three_regime_nonvacuous,
-  ``ArkPrivacy.ToyNonVacuity.toy_p521_packed_adaptor_nonvacuous
+  ``ArkPrivacy.ToyNonVacuity.toy_p521_packed_adaptor_nonvacuous,
+  ``ArkPrivacy.ToyNonVacuity.toy_secp256k1_stealth_ddh_nonvacuous,
+  ``ArkPrivacy.ToyNonVacuity.toy_p521_stealth_ddh_nonvacuous,
+  ``ArkPrivacy.Stealth.stealth_dh_completeness,
+  ``ArkPrivacy.Stealth.stealth_view_only_detection,
+  ``ArkPrivacy.Stealth.stealth_unlinkability_random_tweak_uniform,
+  ``ArkPrivacy.Stealth.stealth_ecdh_indistinguishable_le_ddh,
+  ``ArkPrivacy.Stealth.secp256k1_stealth_dh_completeness,
+  ``ArkPrivacy.Stealth.p521_stealth_dh_completeness,
+  ``ArkPrivacy.Stealth.secp256k1_stealth_unlinkability_le_ddh,
+  ``ArkPrivacy.Stealth.p521_stealth_unlinkability_le_ddh,
+  ``ArkPrivacy.Stealth.intra_ark_stealth_severs_htlc_correlation,
+  ``ArkPrivacy.ArbitraryAmount.clean_inputs_exact_arbitrary_send_forces_mod500_complement,
+  ``ArkPrivacy.ArbitraryAmount.phase1_fee_burn_leaks_mod500_to_phase2,
+  ``ArkPrivacy.ArbitraryAmount.phase2_unredeemed_burn_eliminates_sender_odd_leaf,
+  ``ArkPrivacy.ArbitraryAmount.canonical_amount_zero_odd_zero_burn,
+  ``ArkPrivacy.RustRefinement.rust_arbitrary_send_conservation_and_policy
 ]
 
 open Lean Elab Command in
@@ -571,5 +606,14 @@ run_cmd ArkPrivacy.AxiomAudit.assertConstructiveAxioms [
   ``ArkPrivacy.WideScalarBias.p521_pack66_inj,
   ``ArkPrivacy.WideScalarBias.p521_packed_adaptor_complete_and_extract,
   ``ArkPrivacy.ToyNonVacuity.toy_ptlc_three_regime_nonvacuous,
-  ``ArkPrivacy.ToyNonVacuity.toy_p521_packed_adaptor_nonvacuous
+  ``ArkPrivacy.ToyNonVacuity.toy_p521_packed_adaptor_nonvacuous,
+  ``ArkPrivacy.Stealth.stealth_dh_completeness,
+  ``ArkPrivacy.Stealth.stealth_view_only_detection,
+  ``ArkPrivacy.Stealth.secp256k1_stealth_dh_completeness,
+  ``ArkPrivacy.Stealth.p521_stealth_dh_completeness,
+  ``ArkPrivacy.Stealth.intra_ark_stealth_severs_htlc_correlation,
+  ``ArkPrivacy.ArbitraryAmount.clean_inputs_exact_arbitrary_send_forces_mod500_complement,
+  ``ArkPrivacy.ArbitraryAmount.phase1_fee_burn_leaks_mod500_to_phase2,
+  ``ArkPrivacy.ArbitraryAmount.phase2_unredeemed_burn_eliminates_sender_odd_leaf,
+  ``ArkPrivacy.ArbitraryAmount.canonical_amount_zero_odd_zero_burn
 ]

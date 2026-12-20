@@ -186,11 +186,17 @@ impl<G: PrimeGroup> AnonCredentialBackend for CmzKvacBackend<G> {
 mod pq_backend {
     use super::*;
 
+    /// Nothing-up-my-sleeve FIPS 180-4 domain tag for [`PQ_SER_IV`].
+    pub const PQ_SER_IV_TAG: &str = "BarkShield/PQ/Ser/IV/v2";
+
     /// Nothing-up-my-sleeve FIPS 180-4 domain IV for fixed-64-byte serial commitments:
     /// `SHA256("BarkShield/PQ/Ser/IV/v2")` (Lean: `ArkPrivacy.Pq.pq_domain_ivs_pairwise_distinct`).
     pub const PQ_SER_IV: [u32; 8] = [
         0xb262f594, 0xdfd40a12, 0x811408aa, 0x3b9f3aa3, 0x9d0c2cff, 0xe65546ae, 0x4cd794c1, 0xc86fae68,
     ];
+
+    /// Nothing-up-my-sleeve FIPS 180-4 domain tag for [`PQ_NODE_IV`].
+    pub const PQ_NODE_IV_TAG: &str = "BarkShield/PQ/Node/IV/v2";
 
     /// Nothing-up-my-sleeve FIPS 180-4 domain IV for fixed-64-byte Merkle internal nodes:
     /// `SHA256("BarkShield/PQ/Node/IV/v2")` (Lean: `ArkPrivacy.Pq.pq_domain_ivs_pairwise_distinct`).
@@ -680,5 +686,27 @@ pub use pq_backend::{
     encode_transparent_pq_witness, pq_merkle_depth_for_len, pq_merkle_node, pq_serial_commit,
     pq_voucher_leaf, pq_voucher_nullifier, HashStarkVoucherBackend, PqAntiDosSpendProof,
     PqVoucherInputWitness, PqVoucherSpendProof, PqVoucherStarkStatement, StarkVoucherVerifier,
-    TransparentRelationVerifier, PQ_NODE_IV, PQ_SER_IV,
+    TransparentRelationVerifier, PQ_NODE_IV, PQ_NODE_IV_TAG, PQ_SER_IV, PQ_SER_IV_TAG,
 };
+
+#[cfg(all(test, feature = "pq-research"))]
+mod pq_iv_tag_tests {
+    use super::*;
+    use bitcoin::hashes::{sha256, Hash};
+
+    fn bytes_to_u32_be8(b: [u8; 32]) -> [u32; 8] {
+        let mut out = [0u32; 8];
+        for i in 0..8 {
+            out[i] = u32::from_be_bytes([b[4 * i], b[4 * i + 1], b[4 * i + 2], b[4 * i + 3]]);
+        }
+        out
+    }
+
+    #[test]
+    fn pq_domain_ivs_match_sha256_of_tags() {
+        let ser_d = sha256::Hash::hash(PQ_SER_IV_TAG.as_bytes()).to_byte_array();
+        let node_d = sha256::Hash::hash(PQ_NODE_IV_TAG.as_bytes()).to_byte_array();
+        assert_eq!(bytes_to_u32_be8(ser_d), PQ_SER_IV);
+        assert_eq!(bytes_to_u32_be8(node_d), PQ_NODE_IV);
+    }
+}

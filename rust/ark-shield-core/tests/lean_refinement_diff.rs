@@ -1,8 +1,8 @@
-//! Executable Rust <-> Lean 4 Differential Refinement Test Suite (`17,500` cases).
+//! Executable Rust <-> Lean 4 Differential Refinement Test Suite (`19,500` cases).
 //!
 //! Spawns a single persistent native Lean 4 `refinement_oracle` child process (built from
 //! `lean/RefinementOracle.lean`, evaluating the formally proved functions in
-//! `ArkPrivacyLean.RustRefinement`) and cross-checks ALL 14 command families bit-for-bit
+//! `ArkPrivacyLean.RustRefinement`) and cross-checks ALL 16 command families bit-for-bit
 //! against `ark_shield_core::verified_core` (`ark-shield-verified-core`, pure `#![no_std]`)
 //! plus `ark_shield_core::wallet_policy::adaptive_wakeup_bucket`.
 
@@ -20,9 +20,10 @@ use ark_shield_core::verified_core::koala_gadgets::{
 };
 use ark_shield_core::verified_core::quarantine::{
     adaptive_wakeup_bits, adaptive_wakeup_bucket_u64, check_fresh_change_key,
-    check_ln_spend_allowed, mpp_guard_record, plan_canonical_denoms,
-    plan_pr1_stock_refresh_outputs, SpendPolicyCore, TaintCore, CANONICAL_DENOMS_SAT,
-    P2TR_DUST_SAT, VALUE_BOUND,
+    check_ln_spend_allowed, count_mod500_complement_pairs, mpp_guard_record,
+    plan_arbitrary_blinded_send, plan_canonical_denoms, plan_pr1_stock_refresh_outputs,
+    ArbitrarySendPolicyCore, SpendPolicyCore, TaintCore, CANONICAL_DENOMS_SAT, P2TR_DUST_SAT,
+    VALUE_BOUND,
 };
 use ark_shield_core::verified_core::wal::{NonceWalCore, ShrincsWalCore};
 use ark_shield_core::verified_core::wire_framing::{
@@ -2012,8 +2013,155 @@ fn run_pr1_refresh_suite(oracle: &mut LeanOracle, rng: &mut DeterministicRng) ->
     oracle.family_count()
 }
 
+fn run_arb_send_suite(oracle: &mut LeanOracle, rng: &mut DeterministicRng) -> usize {
+    oracle.reset_family();
+    const TARGET: usize = 1_000;
+
+    let fmt_list = |xs: &[u64]| -> String {
+        xs.iter()
+            .map(u64::to_string)
+            .collect::<Vec<_>>()
+            .join(",")
+    };
+    let fmt_opt = |o: Option<u64>| -> String {
+        match o {
+            Some(q) => q.to_string(),
+            None => "NONE".to_string(),
+        }
+    };
+
+    let check_one = |oracle: &mut LeanOracle,
+                     total_in: u64,
+                     amt: u64,
+                     max_out: usize,
+                     pol: ArbitrarySendPolicyCore| {
+        let pol_u8 = pol as u8;
+        let expected = match plan_arbitrary_blinded_send(total_in, amt, max_out, pol) {
+            None => "OK NONE".to_string(),
+            Some(p) => format!(
+                "OK {}|{}|{}|{}|{}",
+                fmt_list(&p.recip_clean),
+                fmt_opt(p.recip_quarantined),
+                fmt_list(&p.change_clean),
+                fmt_opt(p.change_quarantined),
+                p.phase2_unredeemed_burn_sat
+            ),
+        };
+        let cmd = format!("ARB_SEND {total_in} {amt} {max_out} {pol_u8}");
+        oracle.assert_eq_cmd("ARB_SEND", &cmd, &expected);
+    };
+
+    let edge_cases = [
+        (10_000, 6_123, 16),
+        (10_000, 9_800, 16),
+        (10_500, 9_800, 16),
+        (10_000, 6_000, 16),
+        (1_000, 400, 16),
+        (10_000, 329, 16),
+        (10_100, 6_123, 16),
+        (5_000, 6_123, 16),
+        (10_000, 6_123, 0),
+        (500, 500, 1),
+        (2_000, 330, 4),
+        (1_000_000, 999_670, 4),
+        (1_000_000, 999_671, 4),
+        (1_000_000, 6_123, 4),
+        (1_000_000, 10_000, 2),
+        (1_000_000, 6_123, 8),
+        (1_000_000, 6_123, 9),
+        (u64::MAX - (u64::MAX % 500), 6_123, 16),
+    ];
+    for (tin, amt, mo) in edge_cases {
+        for pol in [
+            ArbitrarySendPolicyCore::ExactWithQuarantinedChange,
+            ArbitrarySendPolicyCore::Phase2UnredeemedBurn,
+        ] {
+            check_one(oracle, tin, amt, mo, pol);
+        }
+    }
+
+    while oracle.family_count() < TARGET {
+        let pol = if (rng.next_u64() & 1) == 0 {
+            ArbitrarySendPolicyCore::ExactWithQuarantinedChange
+        } else {
+            ArbitrarySendPolicyCore::Phase2UnredeemedBurn
+        };
+        let max_out = match rng.range_usize(0, 6) {
+            0 => 0,
+            1 => 1,
+            2 => 2,
+            3 => 4,
+            4 => 8,
+            _ => rng.range_usize(1, 20),
+        };
+        let tin = match rng.range_usize(0, 3) {
+            0 => rng.range_u64(0, 200) * 500,
+            1 => rng.range_u64(0, 100_000) * 500,
+            2 => rng.next_u64(),
+            _ => rng.range_u64(0, VALUE_BOUND / 500) * 500,
+        };
+        let amt = match rng.range_usize(0, 3) {
+            0 => rng.range_u64(0, 1_500),
+            1 => tin.min(rng.range_u64(330, 100_000)),
+            2 => rng.range_u64(0, tin.saturating_add(1_000)),
+            _ => rng.next_u64(),
+        };
+        check_one(oracle, tin, amt, max_out, pol);
+    }
+
+    assert_eq!(oracle.family_count(), TARGET);
+    oracle.family_count()
+}
+
+fn run_mod500_pairs_suite(oracle: &mut LeanOracle, rng: &mut DeterministicRng) -> usize {
+    oracle.reset_family();
+    const TARGET: usize = 1_000;
+
+    let check_one = |oracle: &mut LeanOracle, outs: &[u64]| {
+        let expected = format!("OK {}", count_mod500_complement_pairs(outs));
+        let cmd = if outs.is_empty() {
+            "MOD500_PAIRS".to_string()
+        } else {
+            let csv = outs
+                .iter()
+                .map(u64::to_string)
+                .collect::<Vec<_>>()
+                .join(",");
+            format!("MOD500_PAIRS {csv}")
+        };
+        oracle.assert_eq_cmd("MOD500_PAIRS", &cmd, &expected);
+    };
+
+    check_one(oracle, &[]);
+    check_one(oracle, &[5_000, 2_000, 1_000, 500]);
+    check_one(oracle, &[5_000, 500, 623, 2_000, 1_000, 500, 377]);
+    check_one(oracle, &[623, 377, 800, 700]);
+    check_one(oracle, &[750, 750]);
+    check_one(oracle, &[1_500, 3_000]);
+    check_one(oracle, &[0, 0]);
+    check_one(oracle, &[1_500, 3_000, 623, 377]);
+
+    while oracle.family_count() < TARGET {
+        let len = rng.range_usize(0, 12);
+        let mut outs = Vec::with_capacity(len);
+        for _ in 0..len {
+            let v = match rng.range_usize(0, 3) {
+                0 => CANONICAL_DENOMS_SAT[rng.range_usize(0, CANONICAL_DENOMS_SAT.len() - 1)],
+                1 => rng.range_u64(330, 2_000),
+                2 => rng.range_u64(0, 500) + rng.range_u64(0, 10) * 500,
+                _ => rng.next_u64(),
+            };
+            outs.push(v);
+        }
+        check_one(oracle, &outs);
+    }
+
+    assert_eq!(oracle.family_count(), TARGET);
+    oracle.family_count()
+}
+
 #[test]
-fn lean_refinement_differential_suite_15k() {
+fn lean_refinement_differential_suite() {
     let start = Instant::now();
     let mut oracle = LeanOracle::spawn();
     let mut rng = DeterministicRng::new(0xB42F_5E1D_A90C_7731);
@@ -2033,6 +2181,8 @@ fn lean_refinement_differential_suite_15k() {
         ("BSPQ", run_bspq_suite(&mut oracle, &mut rng)),
         ("VEC_LEN", run_vec_len_suite(&mut oracle, &mut rng)),
         ("PR1_REFRESH", run_pr1_refresh_suite(&mut oracle, &mut rng)),
+        ("ARB_SEND", run_arb_send_suite(&mut oracle, &mut rng)),
+        ("MOD500_PAIRS", run_mod500_pairs_suite(&mut oracle, &mut rng)),
     ];
 
     let total_cases: usize = counts.iter().map(|&(_, n)| n).sum();
@@ -2042,8 +2192,8 @@ fn lean_refinement_differential_suite_15k() {
 
     assert_eq!(total_cases, total_queries);
     assert!(
-        total_cases >= 17_500,
-        "expected >= 17,500 verified cases, got {total_cases}"
+        total_cases >= 19_500,
+        "expected >= 19,500 verified cases, got {total_cases}"
     );
 
     println!("==========================================================================");

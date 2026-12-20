@@ -535,6 +535,14 @@ fn expect_verifier_reject<F: FnOnce() -> bool>(label: &str, stats: &mut FuzzStat
 // TEST 1: Exhaustive Panic-Freedom Fuzzing (12,000+ Trials)
 // ============================================================================
 
+
+fn test_det_eph(pk: Point) -> Point {
+    let mut b = pk.to_compressed_bytes();
+    b[0] ^= 0x01;
+    let s = Scalar::hash_to_scalar("BarkShield/TestEph", &[&b]);
+    Point::GENERATOR.smul(if s.is_zero() { Scalar::ONE } else { s })
+}
+
 #[test]
 fn test_exhaustive_panic_freedom_fuzz_all_decoders_and_verifiers() {
     let mut rng = FuzzPrng::from_label("test1-exhaustive-fuzz-v1");
@@ -741,6 +749,7 @@ fn test_exhaustive_panic_freedom_fuzz_all_decoders_and_verifiers() {
     let out_spec = AnonOutputSpec {
         output_pubkey: Point::GENERATOR.smul(Scalar::random(&mut rng)),
         amount_sat: 50_000,
+        ephemeral_pk: Point::GENERATOR.smul(Scalar::random(&mut rng)),
     };
     let mut receipt = OutputInclusionReceipt {
         round_id: 501,
@@ -757,6 +766,7 @@ fn test_exhaustive_panic_freedom_fuzz_all_decoders_and_verifiers() {
     let other_out = AnonOutputSpec {
         output_pubkey: Point::GENERATOR.smul(Scalar::random(&mut rng)),
         amount_sat: 25_000,
+        ephemeral_pk: Point::GENERATOR.smul(Scalar::random(&mut rng)),
     };
     let tx_round_txid = Txid::from_byte_array([0xA1; 32]);
     let tree_root_txid = Txid::from_byte_array([0xA2; 32]);
@@ -2247,7 +2257,7 @@ fn test_multi_round_chaos_crash_recovery_and_fault_injection() {
         let mut phase2_outputs = Vec::new();
         for (idx, cred) in phase1_creds.into_iter().enumerate() {
             let out_pk = Point::GENERATOR.smul(Scalar::random(&mut rng));
-            let p2_ctx = evil_coord.phase2_context_for_output(out_pk);
+            let p2_ctx = evil_coord.phase2_context_for_output(out_pk, test_det_eph(out_pk));
             let chg_ser_2c = Scalar::random(&mut rng);
             let (reissue, _) = prove_value_reissue_compact(
                 &mut rng,
@@ -2261,7 +2271,7 @@ fn test_multi_round_chaos_crash_recovery_and_fault_injection() {
             )
             .unwrap();
             let (rcpt, _) = evil_coord
-                .register_anonymous_output(&mut rng, &reissue, out_pk)
+                .register_anonymous_output(&mut rng, &reissue, out_pk, test_det_eph(out_pk))
                 .unwrap();
             assert!(rcpt.verify::<ShrincsHashSigner>(&evil_coord.params.asp_receipt_pk));
             phase2_outputs.push(rcpt.output.clone());
@@ -2422,7 +2432,7 @@ fn test_multi_round_chaos_crash_recovery_and_fault_injection() {
         // Phase 2 with compact Bulletproof51 (688 B) for all 8 users!
         for cred in &creds0 {
             let out_pk = Point::GENERATOR.smul(Scalar::random(&mut rng));
-            let p2_ctx = coord0.phase2_context_for_output(out_pk);
+            let p2_ctx = coord0.phase2_context_for_output(out_pk, test_det_eph(out_pk));
             let chg_ser0 = Scalar::random(&mut rng);
             let (reissue, _) = prove_value_reissue_compact(
                 &mut rng,
@@ -2445,7 +2455,7 @@ fn test_multi_round_chaos_crash_recovery_and_fault_injection() {
                 688
             );
             let (rcpt, _) = coord0
-                .register_anonymous_output(&mut rng, &reissue, out_pk)
+                .register_anonymous_output(&mut rng, &reissue, out_pk, test_det_eph(out_pk))
                 .unwrap();
             assert!(rcpt.verify::<ShrincsHashSigner>(&coord0.params.asp_receipt_pk));
         }
@@ -2555,7 +2565,7 @@ fn test_multi_round_chaos_crash_recovery_and_fault_injection() {
         let mut honest_output_pks = Vec::new();
         for cred in &honest_creds {
             let out_pk1 = Point::GENERATOR.smul(Scalar::random(&mut rng));
-            let p2_ctx1 = coord1.phase2_context_for_output(out_pk1);
+            let p2_ctx1 = coord1.phase2_context_for_output(out_pk1, test_det_eph(out_pk1));
             let chg_ser1 = Scalar::random(&mut rng);
             let (reissue1, chg_states) = prove_value_reissue_compact(
                 &mut rng,
@@ -2578,7 +2588,7 @@ fn test_multi_round_chaos_crash_recovery_and_fault_injection() {
                 688
             );
             let (rcpt1, chg_resps) = coord1
-                .register_anonymous_output(&mut rng, &reissue1, out_pk1)
+                .register_anonymous_output(&mut rng, &reissue1, out_pk1, test_det_eph(out_pk1))
                 .unwrap();
             assert!(rcpt1.verify::<ShrincsHashSigner>(&coord1.params.asp_receipt_pk));
             honest_output_pks.push(out_pk1);
@@ -2594,7 +2604,7 @@ fn test_multi_round_chaos_crash_recovery_and_fault_injection() {
             )
             .unwrap();
             let out_pk2 = Point::GENERATOR.smul(Scalar::random(&mut rng));
-            let p2_ctx2 = coord1.phase2_context_for_output(out_pk2);
+            let p2_ctx2 = coord1.phase2_context_for_output(out_pk2, test_det_eph(out_pk2));
             let (reissue2, _) = prove_value_reissue_compact(
                 &mut rng,
                 &coord1.gens,
@@ -2607,7 +2617,7 @@ fn test_multi_round_chaos_crash_recovery_and_fault_injection() {
             )
             .unwrap();
             let (rcpt2, _) = coord1
-                .register_anonymous_output(&mut rng, &reissue2, out_pk2)
+                .register_anonymous_output(&mut rng, &reissue2, out_pk2, test_det_eph(out_pk2))
                 .unwrap();
             assert!(rcpt2.verify::<ShrincsHashSigner>(&coord1.params.asp_receipt_pk));
             honest_output_pks.push(out_pk2);
@@ -2974,8 +2984,9 @@ fn test_full_wire_boundary_e2e_round_compact_bulletproof51() {
         let out_spec1_local = AnonOutputSpec {
             output_pubkey: out_pk1,
             amount_sat: 50_000,
+            ephemeral_pk: test_det_eph(out_pk1),
         };
-        let p2_ctx1 = coord.phase2_context_for_output(out_pk1);
+        let p2_ctx1 = coord.phase2_context_for_output(out_pk1, test_det_eph(out_pk1));
         let chg_ser = Scalar::random(&mut rng);
 
         // Compact Bulletproof51 split: 100k -> 50k public + 50k hidden change
@@ -3032,7 +3043,7 @@ fn test_full_wire_boundary_e2e_round_compact_bulletproof51() {
         assert_eq!(reissue1_recv.public_out_sats, out_spec1_recv.amount_sat);
 
         let (rcpt1_srv, chg_resps_srv) = coord
-            .register_anonymous_output(&mut rng, &reissue1_recv, out_spec1_recv.output_pubkey)
+            .register_anonymous_output(&mut rng, &reissue1_recv, out_spec1_recv.output_pubkey, out_spec1_recv.ephemeral_pk)
             .unwrap();
 
         // ASP -> Client over wire
@@ -3056,8 +3067,9 @@ fn test_full_wire_boundary_e2e_round_compact_bulletproof51() {
         let out_spec2_local = AnonOutputSpec {
             output_pubkey: out_pk2,
             amount_sat: 50_000,
+            ephemeral_pk: test_det_eph(out_pk2),
         };
-        let p2_ctx2 = coord.phase2_context_for_output(out_pk2);
+        let p2_ctx2 = coord.phase2_context_for_output(out_pk2, test_det_eph(out_pk2));
         let (reissue2_local, _) = prove_value_reissue_compact(
             &mut rng,
             &coord.gens,
@@ -3075,7 +3087,7 @@ fn test_full_wire_boundary_e2e_round_compact_bulletproof51() {
         let reissue2_recv = wire_hop(&reissue2_local, &mut bytes_phase2_reissue_bp51);
         let out_spec2_recv = wire_hop(&out_spec2_local, &mut bytes_anon_output_spec);
         let (rcpt2_srv, _) = coord
-            .register_anonymous_output(&mut rng, &reissue2_recv, out_spec2_recv.output_pubkey)
+            .register_anonymous_output(&mut rng, &reissue2_recv, out_spec2_recv.output_pubkey, out_spec2_recv.ephemeral_pk)
             .unwrap();
         let rcpt2_cli = wire_hop(&rcpt2_srv, &mut bytes_receipts);
         assert!(rcpt2_cli.verify::<Bip340SchnorrSigner>(&client_rp.asp_receipt_pk));

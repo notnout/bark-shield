@@ -87,6 +87,14 @@ fn rand32(rng: &mut StdRng) -> [u8; 32] {
 // 1. [CRITICAL-1] ROS Forgery in MuSig2 Adaptor Signing (`ptlc.rs`)
 // ============================================================================
 
+
+fn test_det_eph(pk: Point) -> Point {
+    let mut b = pk.to_compressed_bytes();
+    b[0] ^= 0x01;
+    let s = Scalar::hash_to_scalar("BarkShield/TestEph", &[&b]);
+    Point::GENERATOR.smul(if s.is_zero() { Scalar::ONE } else { s })
+}
+
 #[test]
 fn test_critical_1_musig2_adaptor_ros_t_binding() {
     let mut rng = StdRng::seed_from_u64(0xC101_2026);
@@ -233,7 +241,7 @@ fn test_critical_2_connector_forfeit_tx_malleability_rejected() {
         }
         for cred in &creds {
             let out_pk = Point::GENERATOR.smul(Scalar::random(rng));
-            let p2_ctx = c.phase2_context_for_output(out_pk);
+            let p2_ctx = c.phase2_context_for_output(out_pk, test_det_eph(out_pk));
             let (reissue, _) = prove_value_reissue_compact(
                 rng,
                 &c.gens,
@@ -245,7 +253,7 @@ fn test_critical_2_connector_forfeit_tx_malleability_rejected() {
                 &p2_ctx,
             )
             .unwrap();
-            c.register_anonymous_output(rng, &reissue, out_pk).unwrap();
+            c.register_anonymous_output(rng, &reissue, out_pk, test_det_eph(out_pk)).unwrap();
         }
         let prop = c.build_proposal(rng).unwrap();
         (c, us, prop)
@@ -854,15 +862,15 @@ fn test_high_3_negated_keys_phase_guard_proposal_check_and_nonce_cancellation() 
 
     // Phase 2: Register Output 0, then Attack B: Output 1 with negated output_pubkey = -out0_pk -> REJECTED!
     let out0_pk = Point::GENERATOR.smul(Scalar::random(&mut rng));
-    let p2_ctx0 = coord.phase2_context_for_output(out0_pk);
+    let p2_ctx0 = coord.phase2_context_for_output(out0_pk, test_det_eph(out0_pk));
     let (reissue0, _) = prove_value_reissue_compact(
         &mut rng, &coord.gens, &val_pp, &[cred0], &[], 50_000, 0, &p2_ctx0,
     )
     .unwrap();
-    coord.register_anonymous_output(&mut rng, &reissue0, out0_pk).unwrap();
+    coord.register_anonymous_output(&mut rng, &reissue0, out0_pk, test_det_eph(out0_pk)).unwrap();
 
     let neg_out0_pk = out0_pk.neg();
-    let p2_ctx_neg = coord.phase2_context_for_output(neg_out0_pk);
+    let p2_ctx_neg = coord.phase2_context_for_output(neg_out0_pk, test_det_eph(neg_out0_pk));
     let (reissue1_neg, _) = prove_value_reissue_compact(
         &mut rng,
         &coord.gens,
@@ -876,18 +884,18 @@ fn test_high_3_negated_keys_phase_guard_proposal_check_and_nonce_cancellation() 
     .unwrap();
     assert!(
         coord
-            .register_anonymous_output(&mut rng, &reissue1_neg, neg_out0_pk)
+            .register_anonymous_output(&mut rng, &reissue1_neg, neg_out0_pk, test_det_eph(neg_out0_pk))
             .is_err(),
         "Negated output_pubkey (-P of existing output) MUST be rejected!"
     );
 
     let out1_pk = Point::GENERATOR.smul(Scalar::random(&mut rng));
-    let p2_ctx1 = coord.phase2_context_for_output(out1_pk);
+    let p2_ctx1 = coord.phase2_context_for_output(out1_pk, test_det_eph(out1_pk));
     let (reissue1, _) = prove_value_reissue_compact(
         &mut rng, &coord.gens, &val_pp, &[cred1], &[], 50_000, 0, &p2_ctx1,
     )
     .unwrap();
-    coord.register_anonymous_output(&mut rng, &reissue1, out1_pk).unwrap();
+    coord.register_anonymous_output(&mut rng, &reissue1, out1_pk, test_det_eph(out1_pk)).unwrap();
 
     let proposal = coord.build_proposal(&mut rng).unwrap();
 
@@ -976,9 +984,9 @@ fn test_high_3_negated_keys_phase_guard_proposal_check_and_nonce_cancellation() 
             .unwrap();
         let cr = user_verify_and_unblind(&wrong_id_coord.gens, &pp, &vr, &resp, &vst, &p1).unwrap();
         let opk = Point::GENERATOR.smul(Scalar::random(&mut rng));
-        let p2 = wrong_id_coord.phase2_context_for_output(opk);
+        let p2 = wrong_id_coord.phase2_context_for_output(opk, test_det_eph(opk));
         let (re, _) = prove_value_reissue_compact(&mut rng, &wrong_id_coord.gens, &pp, &[cr], &[], 50_000, 0, &p2).unwrap();
-        wrong_id_coord.register_anonymous_output(&mut rng, &re, opk).unwrap();
+        wrong_id_coord.register_anonymous_output(&mut rng, &re, opk, test_det_eph(opk)).unwrap();
         let mut wrong_round_prop = wrong_id_coord.build_proposal(&mut rng).unwrap();
         wrong_round_prop.round_id += 1;
         let (asp_tmp2, _) = MuSig2SecNonce::random(&mut rng);
@@ -1182,7 +1190,7 @@ fn test_attacker_at_index_0_cannot_frame_honest_last_user() {
         let cred =
             user_verify_and_unblind(&coord.gens, &val_pp, &vreq, &resp, &vst, &p1_ctx).unwrap();
         let out_pk = Point::GENERATOR.smul(Scalar::random(&mut rng));
-        let p2_ctx = coord.phase2_context_for_output(out_pk);
+        let p2_ctx = coord.phase2_context_for_output(out_pk, test_det_eph(out_pk));
         let (reissue, _) = prove_value_reissue_compact(
             &mut rng,
             &coord.gens,
@@ -1210,7 +1218,7 @@ fn test_attacker_at_index_0_cannot_frame_honest_last_user() {
     }
     for (_, reissue, out_pk) in &users {
         coord
-            .register_anonymous_output(&mut rng, reissue, *out_pk)
+            .register_anonymous_output(&mut rng, reissue, *out_pk, test_det_eph(*out_pk))
             .unwrap();
     }
     let users: Vec<UserFixture> = users.into_iter().map(|(u, _, _)| u).collect();
@@ -1505,7 +1513,7 @@ fn test_attacker_at_index_0_cannot_frame_honest_last_user() {
         )
         .unwrap();
         let out_pk = Point::GENERATOR.smul(Scalar::random(&mut rng));
-        let p2 = coord_sh.phase2_context_for_output(out_pk);
+        let p2 = coord_sh.phase2_context_for_output(out_pk, test_det_eph(out_pk));
         let (reissue, _) = prove_value_reissue_compact(
             &mut rng,
             &coord_sh.gens,
@@ -1519,7 +1527,7 @@ fn test_attacker_at_index_0_cannot_frame_honest_last_user() {
         .unwrap();
         // Consumes the 1-time FORS fallback -> valid 2,369 B receipt!
         let (rcpt, _) = coord_sh
-            .register_anonymous_output(&mut rng, &reissue, out_pk)
+            .register_anonymous_output(&mut rng, &reissue, out_pk, test_det_eph(out_pk))
             .unwrap();
         assert!(rcpt.verify::<ShrincsHashSigner>(&coord_sh.params.asp_receipt_pk));
         // Now BOTH stateful leaves AND 1-time FORS are exhausted -> `build_proposal` MUST Err!
@@ -2027,7 +2035,7 @@ fn test_medium_3_phase2_idempotency_full_nullifier_set_and_output_fp() {
 
     // Spend [c0, c1] -> 60,000 public + 40,000 hidden change
     let out_pk = Point::GENERATOR.smul(Scalar::random(&mut rng));
-    let p2_ctx = coord.phase2_context_for_output(out_pk);
+    let p2_ctx = coord.phase2_context_for_output(out_pk, test_det_eph(out_pk));
     let chg_ser_01 = Scalar::random(&mut rng);
     let (reissue_01, _) = prove_value_reissue_compact(
         &mut rng,
@@ -2041,12 +2049,12 @@ fn test_medium_3_phase2_idempotency_full_nullifier_set_and_output_fp() {
     )
     .unwrap();
     let (rcpt1, resps1) = coord
-        .register_anonymous_output(&mut rng, &reissue_01, out_pk)
+        .register_anonymous_output(&mut rng, &reissue_01, out_pk, test_det_eph(out_pk))
         .unwrap();
 
     // Exact retry hits idempotency cache cleanly!
     let (rcpt1_retry, resps1_retry) = coord
-        .register_anonymous_output(&mut rng, &reissue_01, out_pk)
+        .register_anonymous_output(&mut rng, &reissue_01, out_pk, test_det_eph(out_pk))
         .unwrap();
     assert_eq!(rcpt1_retry, rcpt1);
     assert_eq!(resps1_retry.len(), resps1.len());
@@ -2066,7 +2074,7 @@ fn test_medium_3_phase2_idempotency_full_nullifier_set_and_output_fp() {
     .unwrap();
     assert!(
         coord
-            .register_anonymous_output(&mut rng, &reissue_02, out_pk)
+            .register_anonymous_output(&mut rng, &reissue_02, out_pk, test_det_eph(out_pk))
             .is_err(),
         "Substituting inputs[1] while keeping inputs[0] MUST NOT hit idempotency cache!"
     );
@@ -2087,7 +2095,7 @@ fn test_medium_3_phase2_idempotency_full_nullifier_set_and_output_fp() {
     .unwrap();
     assert!(
         coord
-            .register_anonymous_output(&mut rng, &reissue_01_diff_chg, out_pk)
+            .register_anonymous_output(&mut rng, &reissue_01_diff_chg, out_pk, test_det_eph(out_pk))
             .is_err(),
         "Replaying same nullifier set with modified change output ciphertexts MUST be rejected!"
     );
@@ -2153,9 +2161,11 @@ fn test_round2_radix4_vtxo_tree_p2a_anchors_and_conservation() {
     for i in 0..17u64 {
         let amt = 10_000 + i * 1_000;
         total_sat += amt;
+        let opk = Point::GENERATOR.smul(Scalar::random(&mut rng));
         outputs.push(AnonOutputSpec {
-            output_pubkey: Point::GENERATOR.smul(Scalar::random(&mut rng)),
+            output_pubkey: opk,
             amount_sat: amt,
+            ephemeral_pk: test_det_eph(opk),
         });
     }
     let batch_txout = TxOut {
@@ -2327,7 +2337,7 @@ fn test_round2_blame_round_restart_parameterized_deltas_fees_and_dust_accounting
     for (u, cred) in users.iter().zip(creds0.iter()) {
         let out_pk = Point::GENERATOR.smul(Scalar::random(&mut rng));
         prior_pks.push(out_pk);
-        let p2 = coord.phase2_context_for_output(out_pk);
+        let p2 = coord.phase2_context_for_output(out_pk, test_det_eph(out_pk));
         let (reissue, _) = prove_value_reissue_compact(
             &mut rng,
             &coord.gens,
@@ -2340,7 +2350,7 @@ fn test_round2_blame_round_restart_parameterized_deltas_fees_and_dust_accounting
         )
         .unwrap();
         coord
-            .register_anonymous_output(&mut rng, &reissue, out_pk)
+            .register_anonymous_output(&mut rng, &reissue, out_pk, test_det_eph(out_pk))
             .unwrap();
     }
     let prop0 = coord.build_proposal(&mut rng).unwrap();
@@ -2454,7 +2464,7 @@ fn test_round2_blame_round_restart_parameterized_deltas_fees_and_dust_accounting
     }
 
     // Attempt 1 Phase 2: Reusing a prior-attempt output_pubkey MUST be rejected!
-    let p2_reused = coord.phase2_context_for_output(prior_pks[0]);
+    let p2_reused = coord.phase2_context_for_output(prior_pks[0], test_det_eph(prior_pks[0]));
     let (reissue_reused, _) = prove_value_reissue_compact(
         &mut rng,
         &coord.gens,
@@ -2468,14 +2478,14 @@ fn test_round2_blame_round_restart_parameterized_deltas_fees_and_dust_accounting
     .unwrap();
     assert!(
         coord
-            .register_anonymous_output(&mut rng, &reissue_reused, prior_pks[0])
+            .register_anonymous_output(&mut rng, &reissue_reused, prior_pks[0], test_det_eph(prior_pks[0]))
             .is_err(),
         "Blame restart MUST reject reused prior-attempt output_pubkey!"
     );
 
     // Register fresh output keys (User 0 redeems 98_000; User 1 redeems 49_800 + 200 hidden change -> 200 unredeemed burn)
     let fresh_pk0 = Point::GENERATOR.smul(Scalar::random(&mut rng));
-    let p2_f0 = coord.phase2_context_for_output(fresh_pk0);
+    let p2_f0 = coord.phase2_context_for_output(fresh_pk0, test_det_eph(fresh_pk0));
     let (r0, _) = prove_value_reissue_compact(
         &mut rng,
         &coord.gens,
@@ -2488,11 +2498,11 @@ fn test_round2_blame_round_restart_parameterized_deltas_fees_and_dust_accounting
     )
     .unwrap();
     coord
-        .register_anonymous_output(&mut rng, &r0, fresh_pk0)
+        .register_anonymous_output(&mut rng, &r0, fresh_pk0, test_det_eph(fresh_pk0))
         .unwrap();
 
     let fresh_pk1 = Point::GENERATOR.smul(Scalar::random(&mut rng));
-    let p2_f1 = coord.phase2_context_for_output(fresh_pk1);
+    let p2_f1 = coord.phase2_context_for_output(fresh_pk1, test_det_eph(fresh_pk1));
     let chg_s = Scalar::random(&mut rng);
     let (r1, _) = prove_value_reissue_compact(
         &mut rng,
@@ -2506,7 +2516,7 @@ fn test_round2_blame_round_restart_parameterized_deltas_fees_and_dust_accounting
     )
     .unwrap();
     coord
-        .register_anonymous_output(&mut rng, &r1, fresh_pk1)
+        .register_anonymous_output(&mut rng, &r1, fresh_pk1, test_det_eph(fresh_pk1))
         .unwrap();
 
     // Strict 2-step Phase 3 with custom input_exit_delta = 36 and explicit dust accounting!
@@ -2768,7 +2778,7 @@ fn test_round3_multilevel_radix4_9plus_outputs_e2e_signing_and_verification() {
         let mut rem: u64 = amts.iter().copied().sum();
         for (idx, &amt) in amts.iter().enumerate() {
             let out_pk = Point::GENERATOR.smul(Scalar::random(&mut rng));
-            let p2_ctx = coord.phase2_context_for_output(out_pk);
+            let p2_ctx = coord.phase2_context_for_output(out_pk, test_det_eph(out_pk));
             rem -= amt;
             let chg_vec = if rem > 0 {
                 vec![(rem, Scalar::random(&mut rng))]
@@ -2787,7 +2797,7 @@ fn test_round3_multilevel_radix4_9plus_outputs_e2e_signing_and_verification() {
             )
             .unwrap();
             let (_rcpt, chg_resps) = coord
-                .register_anonymous_output(&mut rng, &reissue, out_pk)
+                .register_anonymous_output(&mut rng, &reissue, out_pk, test_det_eph(out_pk))
                 .unwrap();
             if rem > 0 {
                 cur_cred = user_verify_and_unblind(
@@ -2885,7 +2895,7 @@ fn test_round3_multilevel_radix4_9plus_outputs_e2e_signing_and_verification() {
     assert_eq!(signed_tree.node_sigs.len(), 4);
     assert_eq!(signed_tree.signed_nodes.len(), 4);
 
-    // Full client verification of Proposal/v3 + ALL 4 internal nodes + ALL 10 leaves + witnesses!
+    // Full client verification of Proposal/v4 + ALL 4 internal nodes + ALL 10 leaves + witnesses!
     verify_proposal_and_signed_tree::<Bip340SchnorrSigner>(
         &coord.params.asp_receipt_pk,
         coord.asp_l1_pk,
@@ -3188,7 +3198,7 @@ fn test_round3_input_attest_v4_round_params_v5_refresh_fees_and_guards() {
         }
     }
     let out_pk = Point::GENERATOR.smul(Scalar::random(&mut rng));
-    let p2 = big_coord.phase2_context_for_output(out_pk);
+    let p2 = big_coord.phase2_context_for_output(out_pk, test_det_eph(out_pk));
     let (reissue, _) = prove_value_reissue_compact(
         &mut rng,
         &big_coord.gens,
@@ -3201,7 +3211,7 @@ fn test_round3_input_attest_v4_round_params_v5_refresh_fees_and_guards() {
     )
     .unwrap();
     big_coord
-        .register_anonymous_output(&mut rng, &reissue, out_pk)
+        .register_anonymous_output(&mut rng, &reissue, out_pk, test_det_eph(out_pk))
         .unwrap();
     assert_eq!(
         big_coord.build_proposal(&mut rng).unwrap_err(),
@@ -3465,7 +3475,7 @@ fn test_round4_verify_proposal_and_client_sign_tamper_hardening() {
                 vec![]
             };
             let out_pk = Point::GENERATOR.smul(Scalar::random(&mut rng));
-            let p2_ctx = coord.phase2_context_for_output(out_pk);
+            let p2_ctx = coord.phase2_context_for_output(out_pk, test_det_eph(out_pk));
             let (reissue, chg_sts) = prove_value_reissue_compact(
                 &mut rng,
                 &coord.gens,
@@ -3478,7 +3488,7 @@ fn test_round4_verify_proposal_and_client_sign_tamper_hardening() {
             )
             .unwrap();
             let (_, chg_resps) = coord
-                .register_anonymous_output(&mut rng, &reissue, out_pk)
+                .register_anonymous_output(&mut rng, &reissue, out_pk, test_det_eph(out_pk))
                 .unwrap();
             if j + 1 < amts.len() {
                 cur_cred = user_verify_and_unblind(
@@ -3818,9 +3828,11 @@ fn test_round4_verify_proposal_and_client_sign_tamper_hardening() {
         &[],
     )
     .is_err());
+    let dust_opk = Point::GENERATOR.smul(Scalar::random(&mut rng));
     let dust_out = AnonOutputSpec {
-        output_pubkey: Point::GENERATOR.smul(Scalar::random(&mut rng)),
+        output_pubkey: dust_opk,
         amount_sat: P2TR_DUST_SAT - 1,
+        ephemeral_pk: test_det_eph(dust_opk),
     };
     assert!(build_radix4_vtxo_tree(
         batch_op,
@@ -3921,11 +3933,11 @@ fn test_round4_multinode_phase3a_nonce_staller_abort_and_restart_blame_round_e2e
                 vec![]
             };
             let out_pk = Point::GENERATOR.smul(Scalar::random(&mut rng));
-            let p2 = coord.phase2_context_for_output(out_pk);
+            let p2 = coord.phase2_context_for_output(out_pk, test_det_eph(out_pk));
             let (reissue, sts) =
                 prove_value_reissue_compact(&mut rng, &coord.gens, &pp_0, &[cur.clone()], &chg_vec, amt, 0, &p2)
                     .unwrap();
-            let (_, resps) = coord.register_anonymous_output(&mut rng, &reissue, out_pk).unwrap();
+            let (_, resps) = coord.register_anonymous_output(&mut rng, &reissue, out_pk, test_det_eph(out_pk)).unwrap();
             if j + 1 < splits.len() {
                 cur = user_verify_and_unblind(&coord.gens, &pp_0, &reissue.outputs[0].issue_req, &resps[0], &sts[0], &p2)
                     .unwrap();
@@ -4039,11 +4051,11 @@ fn test_round4_multinode_phase3a_nonce_staller_abort_and_restart_blame_round_e2e
     }
     for cred in &creds_1 {
         let out_pk = Point::GENERATOR.smul(Scalar::random(&mut rng));
-        let p2 = coord.phase2_context_for_output(out_pk);
+        let p2 = coord.phase2_context_for_output(out_pk, test_det_eph(out_pk));
         let (reissue, _) =
             prove_value_reissue_compact(&mut rng, &coord.gens, &pp_1, &[cred.clone()], &[], 40_000, 0, &p2)
                 .unwrap();
-        coord.register_anonymous_output(&mut rng, &reissue, out_pk).unwrap();
+        coord.register_anonymous_output(&mut rng, &reissue, out_pk, test_det_eph(out_pk)).unwrap();
     }
     let funding_op1 = OutPoint::new(Txid::from_byte_array(rand32(&mut rng)), 0);
     let prop1 = coord
@@ -4171,7 +4183,7 @@ fn test_round4_n230_signed_vsize_truc_guard_and_ptlc_hardening() {
             }
         }
         let out_pk = Point::GENERATOR.smul(Scalar::random(&mut rng));
-        let p2 = coord.phase2_context_for_output(out_pk);
+        let p2 = coord.phase2_context_for_output(out_pk, test_det_eph(out_pk));
         let (reissue, _) = prove_value_reissue_compact(
             &mut rng,
             &coord.gens,
@@ -4183,7 +4195,7 @@ fn test_round4_n230_signed_vsize_truc_guard_and_ptlc_hardening() {
             &p2,
         )
         .unwrap();
-        coord.register_anonymous_output(&mut rng, &reissue, out_pk).unwrap();
+        coord.register_anonymous_output(&mut rng, &reissue, out_pk, test_det_eph(out_pk)).unwrap();
         let funding_op_n = OutPoint::new(Txid::from_byte_array(rand32(&mut rng)), 0);
         let res = coord.build_proposal_with_funding(&mut rng, funding_op_n);
         if expect_ok {
@@ -4381,4 +4393,564 @@ fn test_audit_23_p521_packed66_malleability_and_framed_xof() {
     let q_98 = framed_xof_sha256("BarkShield/v1", 98, "test/tag", &[b"payload"]);
     assert_ne!(&q_32[..], &q_66[..32], "32 B XOF output MUST NOT be a prefix of 66 B output");
     assert_ne!(&q_66[..], &q_98[..66], "66 B XOF output MUST NOT be a prefix of 98 B output");
+}
+
+/// Regression test #24: `bark` `v0.9.3+` (`02ccef15`) privacy & cosigner alignment:
+/// 1. `BarkWalletPrivacyGuard::shield_mode_forbids_static_interactive_mailbox_id` (`6b9cbb35`, MR `!2978`)
+/// 2. `BarkWalletPrivacyGuard::shield_mode_forbids_daemon_recovery_catchup` (`ae68a655`/`b4d3165e`, MR `!2986`)
+/// 3. SNOT `cosignerd` v0.4.0 global cosigner compatibility (`aggregate_tree_cosigners_with_global` &
+///    `verify_global_cosigners_present`) across a real 5-party BIP-327 Taproot multi-level radix-4 tree.
+#[test]
+fn test_audit_24_bark_093_interactive_mailbox_daemon_recovery_and_snot_cosigners() {
+    use ark_shield_core::session::bark_adapter::BarkWalletPrivacyGuard;
+    use ark_shield_core::wallet_policy::WalletInventory;
+    use ark_shield_core::ws_ark::{
+        aggregate_tree_cosigners_with_global, proposal_digest, verify_global_cosigners_present,
+        RoundProposal, SignedVtxoTree,
+    };
+    use bitcoin::opcodes::all::{OP_CHECKSIG, OP_CLTV, OP_DROP};
+    use bitcoin::script::Builder as ScriptBuilder;
+    use bitcoin::secp256k1::schnorr;
+    use bitcoin::taproot::TaprootBuilder;
+    use bitcoin::{Sequence, Transaction, TxIn};
+
+    let mut rng = StdRng::seed_from_u64(0xB093_02CC);
+
+    // 1. Static interactive `SubmitPaymentRequest.unblinded_mailbox_id` guard (MR !2978)
+    //    `bark 02ccef15` uses 33-byte compressed secp256k1 `MailboxIdentifier(PublicKey)`.
+    let static_mb_pt = Point::GENERATOR.smul(Scalar::random(&mut rng));
+    let static_mb = static_mb_pt.to_compressed_bytes();
+    let static_mb_neg = static_mb_pt.neg().to_compressed_bytes();
+    let eph_mb = Point::GENERATOR.smul(Scalar::random(&mut rng)).to_compressed_bytes();
+    let eph_mb2 = Point::GENERATOR.smul(Scalar::random(&mut rng)).to_compressed_bytes();
+    let mut guard_on = BarkWalletPrivacyGuard::new(WalletInventory::new());
+    assert!(guard_on
+        .shield_mode_forbids_static_interactive_mailbox_id(&static_mb, None)
+        .is_ok());
+    assert!(guard_on
+        .shield_mode_forbids_static_interactive_mailbox_id(&static_mb, Some(&eph_mb))
+        .is_ok());
+    // Reusing a previously-used ephemeral mailbox ID (or its negation) MUST fail!
+    assert!(guard_on
+        .shield_mode_forbids_static_interactive_mailbox_id(&static_mb, Some(&eph_mb))
+        .is_err());
+    assert!(guard_on
+        .shield_mode_forbids_static_interactive_mailbox_id(&static_mb, Some(&static_mb))
+        .is_err());
+    assert!(guard_on
+        .shield_mode_forbids_static_interactive_mailbox_id(&static_mb, Some(&static_mb_neg))
+        .is_err());
+    assert!(guard_on
+        .shield_mode_forbids_static_interactive_mailbox_id(&static_mb, Some(&[0u8; 33]))
+        .is_err());
+    assert!(guard_on
+        .shield_mode_forbids_static_interactive_mailbox_id(&static_mb, Some(&eph_mb2))
+        .is_ok());
+    let mut guard_off = BarkWalletPrivacyGuard::new(WalletInventory::new()).with_shield_mode(false);
+    assert!(guard_off
+        .shield_mode_forbids_static_interactive_mailbox_id(&static_mb, Some(&static_mb))
+        .is_ok());
+
+    // 2. Daemon auto-driven recovery catchup gate (MR !2986)
+    assert!(guard_on.shield_mode_forbids_daemon_recovery_catchup(false).is_ok());
+    assert!(guard_on.shield_mode_forbids_daemon_recovery_catchup(true).is_err());
+    assert!(guard_off.shield_mode_forbids_daemon_recovery_catchup(true).is_ok());
+
+    // 3. SNOT `cosignerd` v0.4.0 global cosigner aggregation & validation
+    let asp_sk = Scalar::random(&mut rng);
+    let asp_pk = Point::GENERATOR.smul(asp_sk);
+    let in1_sk = Scalar::random(&mut rng);
+    let in1_pk = Point::GENERATOR.smul(in1_sk);
+    let in2_sk = Scalar::random(&mut rng);
+    let in2_pk = Point::GENERATOR.smul(in2_sk);
+    let g1_sk = Scalar::random(&mut rng);
+    let g1_pk = Point::GENERATOR.smul(g1_sk);
+    let g2_sk = Scalar::random(&mut rng);
+    let g2_pk = Point::GENERATOR.smul(g2_sk);
+
+    // Reject identity, duplicates, and opposite-parity negations across ASP, inputs, and global cosigners
+    assert!(aggregate_tree_cosigners_with_global(Point::IDENTITY, &[in1_pk], &[g1_pk]).is_err());
+    assert!(aggregate_tree_cosigners_with_global(asp_pk, &[in1_pk], &[Point::IDENTITY]).is_err());
+    assert!(aggregate_tree_cosigners_with_global(asp_pk, &[in1_pk], &[asp_pk]).is_err());
+    assert!(aggregate_tree_cosigners_with_global(asp_pk, &[in1_pk], &[asp_pk.neg()]).is_err());
+    assert!(aggregate_tree_cosigners_with_global(asp_pk, &[in1_pk], &[in1_pk]).is_err());
+    assert!(aggregate_tree_cosigners_with_global(asp_pk, &[in1_pk], &[in1_pk.neg()]).is_err());
+    assert!(aggregate_tree_cosigners_with_global(asp_pk, &[in1_pk], &[g1_pk, g1_pk]).is_err());
+    assert!(aggregate_tree_cosigners_with_global(asp_pk, &[in1_pk], &[g1_pk, g1_pk.neg()]).is_err());
+
+    // Build a real 5-party Taproot key (ASP + 2 Phase-1 input cosigners + 2 SNOT global cosigners)
+    let input_pks = [in1_pk, in2_pk];
+    let global_pks = [g1_pk, g2_pk];
+    let cosigner_ctx =
+        aggregate_tree_cosigners_with_global(asp_pk, &input_pks, &global_pks).unwrap();
+    assert_eq!(cosigner_ctx.keys.len(), 5);
+
+    let secp = Secp256k1::new();
+    let expiry_height = 900_000u32;
+    let vtxo_exit_delta = 12u16;
+    let (asp_xonly, _) = asp_pk.to_xonly_with_parity().unwrap();
+    let asp_xonly_pk = XOnlyPublicKey::from_slice(&asp_xonly).unwrap();
+    let internal_xonly = XOnlyPublicKey::from_slice(&cosigner_ctx.agg_xonly).unwrap();
+    let expiry_leaf = ScriptBuilder::new()
+        .push_int(expiry_height as i64)
+        .push_opcode(OP_CLTV)
+        .push_opcode(OP_DROP)
+        .push_x_only_key(&asp_xonly_pk)
+        .push_opcode(OP_CHECKSIG)
+        .into_script();
+    let batch_taproot = TaprootBuilder::new()
+        .add_leaf(0, expiry_leaf)
+        .unwrap()
+        .finalize(&secp, internal_xonly)
+        .unwrap();
+    let batch_tap_tweak =
+        Scalar::from_be_bytes_strict(&batch_taproot.tap_tweak().to_byte_array()).unwrap();
+    let tweaked_ctx = cosigner_ctx.apply_tweak(batch_tap_tweak, true).unwrap();
+    let q_x = tweaked_ctx.agg_xonly;
+    let g_eff = tweaked_ctx.effective_key_sign();
+
+    let outputs: Vec<AnonOutputSpec> = (0..5)
+        .map(|i| {
+            let opk = Point::GENERATOR.smul(Scalar::random(&mut rng));
+            AnonOutputSpec {
+                output_pubkey: opk,
+                amount_sat: 10_000 + i * 1_000,
+                ephemeral_pk: test_det_eph(opk),
+            }
+        })
+        .collect();
+    let total_sat: u64 = outputs.iter().map(|o| o.amount_sat).sum();
+    let batch_txout = TxOut {
+        value: Amount::from_sat(total_sat),
+        script_pubkey: ScriptBuf::new_p2tr_tweaked(batch_taproot.output_key()),
+    };
+    let mut round_outputs = vec![batch_txout.clone()];
+    for _ in 0..input_pks.len() {
+        round_outputs.push(TxOut {
+            value: Amount::from_sat(P2TR_DUST_SAT),
+            script_pubkey: ScriptBuf::new_p2tr(&secp, asp_xonly_pk, None),
+        });
+    }
+    let tx_round = Transaction {
+        version: bitcoin::transaction::Version(3),
+        lock_time: bitcoin::absolute::LockTime::ZERO,
+        input: vec![TxIn {
+            previous_output: OutPoint::new(Txid::from_byte_array(rand32(&mut rng)), 0),
+            script_sig: ScriptBuf::new(),
+            sequence: Sequence::MAX,
+            witness: Witness::new(),
+        }],
+        output: round_outputs,
+    };
+    let round_txid = tx_round.compute_txid();
+    let mut connector_outpoints = HashMap::new();
+    for i in 0..input_pks.len() {
+        connector_outpoints.insert(rand32(&mut rng), OutPoint::new(round_txid, (i + 1) as u32));
+    }
+
+    let vtxo_tree = build_radix4_vtxo_tree(
+        OutPoint::new(round_txid, 0),
+        batch_txout.clone(),
+        batch_txout.script_pubkey.clone(),
+        asp_pk,
+        vtxo_exit_delta,
+        &outputs,
+    )
+    .unwrap();
+    assert!(vtxo_tree.nodes.len() >= 2, "5 outputs must form a multi-node radix-4 tree");
+
+    // Sign every internal node across all 5 parties (ASP + 2 inputs + 2 SNOT global cosigners)
+    let signers = [
+        (asp_sk, asp_pk),
+        (in1_sk, in1_pk),
+        (in2_sk, in2_pk),
+        (g1_sk, g1_pk),
+        (g2_sk, g2_pk),
+    ];
+    let mut signed_nodes = vtxo_tree.nodes.clone();
+    let mut node_sigs = Vec::with_capacity(signed_nodes.len());
+    for node in &mut signed_nodes {
+        let mut secs = Vec::with_capacity(signers.len());
+        let mut pubs = Vec::with_capacity(signers.len());
+        for &(sk, pk) in &signers {
+            let (sec, pub_n) =
+                MuSig2SecNonce::generate_hedged(&mut rng, sk, pk, Some(&q_x), Some(&node.sighash));
+            secs.push(sec);
+            pubs.push(pub_n);
+        }
+        let agg_nonce = MuSig2PubNonce::aggregate_bip327(&pubs);
+        let (b_coef, r_eff) = musig2_effective_nonce(&agg_nonce, &q_x, &node.sighash);
+        let (r_x, r_even) = r_eff.to_xonly_with_parity().unwrap();
+        let b_r = Parity::from_is_even(r_even);
+        let e = bip340_challenge(&r_x, &q_x, &node.sighash);
+
+        let mut s_agg = e.mul(tweaked_ctx.effective_tweak());
+        for (sec, &(sk, pk)) in secs.into_iter().zip(signers.iter()) {
+            let a_i = tweaked_ctx.coeff_for(pk).unwrap();
+            let k_eff = sec.consume_effective(b_coef);
+            let partial = b_r.apply_scalar(k_eff).add(e.mul(g_eff.mul(a_i).mul(sk)));
+            s_agg = s_agg.add(partial);
+        }
+        let mut sig_bytes = [0u8; 64];
+        sig_bytes[..32].copy_from_slice(&r_x);
+        sig_bytes[32..].copy_from_slice(&s_agg.to_be_bytes());
+        assert!(verify_bip340_with_libsecp256k1(&q_x, &node.sighash, &schnorr::Signature::from_slice(&sig_bytes).unwrap()));
+        let sig = schnorr::Signature::from_slice(&sig_bytes).unwrap();
+        node.tx.input[0].witness.push(sig.as_ref());
+        node_sigs.push(sig);
+    }
+
+    let mut receipt_signer = Bip340SchnorrSigner::random(&mut rng);
+    let prop_d = proposal_digest(
+        93,
+        0,
+        round_txid,
+        vtxo_tree.root_tx.compute_txid(),
+        &outputs,
+    );
+    let proposal = RoundProposal {
+        round_id: 93,
+        attempt_seq: 0,
+        tx_round,
+        vtxo_tree: vtxo_tree.clone(),
+        vtxo_tree_root_tx: vtxo_tree.root_tx.clone(),
+        vtxo_tree_root_sighash: vtxo_tree.root_sighash,
+        batch_tap_tweak,
+        cosigner_ctx,
+        outputs,
+        connector_outpoints,
+        asp_sig: receipt_signer.sign_digest(&mut rng, &prop_d),
+    };
+    let signed_tree = SignedVtxoTree {
+        round_id: 93,
+        attempt_seq: 0,
+        vtxo_tree_root_sig: node_sigs[0],
+        vtxo_tree_root_xonly: q_x,
+        vtxo_tree_root_sighash: vtxo_tree.root_sighash,
+        node_sigs,
+        signed_nodes,
+    };
+
+    verify_proposal_and_signed_tree::<Bip340SchnorrSigner>(
+        &receipt_signer.public_key_bytes(),
+        asp_pk,
+        vtxo_exit_delta,
+        expiry_height,
+        Some(in1_pk),
+        &proposal,
+        &signed_tree,
+    )
+    .unwrap();
+    verify_global_cosigners_present(&proposal, &global_pks).unwrap();
+
+    // Missing / negated / identity expected global cosigner MUST be rejected!
+    let extra_g_pk = Point::GENERATOR.smul(Scalar::random(&mut rng));
+    assert!(verify_global_cosigners_present(&proposal, &[g1_pk, g2_pk, extra_g_pk]).is_err());
+    assert!(verify_global_cosigners_present(&proposal, &[g1_pk, g2_pk.neg()]).is_err());
+    assert!(verify_global_cosigners_present(&proposal, &[g1_pk, Point::IDENTITY]).is_err());
+    assert!(verify_global_cosigners_present(&proposal, &[g1_pk, g1_pk]).is_err());
+}
+
+#[test]
+fn stealth_address_bshield1_ecdh_roundtrip_and_libsecp256k1_sign() {
+    use ark_shield_core::wallet_policy::{StealthAddress, StealthKeypair, StealthOutput};
+    use bitcoin::secp256k1::{Keypair, Message, SecretKey};
+
+    let mut rng = StdRng::seed_from_u64(0x57EA_1740_BEEF_2026);
+    let recip = StealthKeypair::<Secp256k1Group>::generate(&mut rng);
+    let other = StealthKeypair::<Secp256k1Group>::generate(&mut rng);
+
+    let encoded = recip.address.encode();
+    assert!(encoded.starts_with("bshield1:"));
+    let parsed = StealthAddress::<Secp256k1Group>::parse(&encoded).unwrap();
+    assert_eq!(parsed, recip.address);
+
+    // Malformed / non-canonical / identity address rejections
+    assert!(StealthAddress::<Secp256k1Group>::parse("ark1pfoo").is_err());
+    assert!(StealthAddress::<Secp256k1Group>::parse("bshield1:02aa:02bb:02cc").is_err());
+    assert!(StealthAddress::<Secp256k1Group>::parse("bshield1:02aa:02bb").is_err());
+    assert!(StealthAddress::<Secp256k1Group>::parse(&encoded.to_uppercase()).is_err());
+    assert!(StealthAddress::<Secp256k1Group>::parse(&format!(" {encoded}")).is_err());
+    assert!(StealthAddress::<Secp256k1Group>::parse(&format!("{encoded}\n")).is_err());
+    assert!(StealthAddress::<Secp256k1Group>::new(Point::IDENTITY, recip.address.spend_pk()).is_err());
+
+    // Two payments to the SAME bshield1: address yield strictly distinct one-time outputs
+    let out1 = StealthOutput::<Secp256k1Group>::derive(&mut rng, &parsed, 0).unwrap();
+    let out2 = StealthOutput::<Secp256k1Group>::derive(&mut rng, &parsed, 0).unwrap();
+    assert_ne!(out1.output_pk, out2.output_pk);
+    assert_ne!(out1.ephemeral_pk, out2.ephemeral_pk);
+
+    // View-only key detects both outputs without holding spend_sk; wrong wallet/idx sees None
+    let vk = recip.view_key();
+    assert!(vk.detect(&out1, 0).is_some());
+    assert!(vk.detect(&out2, 0).is_some());
+    assert!(vk.detect(&out1, 1).is_none());
+    assert!(other.view_key().detect(&out1, 0).is_none());
+    assert!(other.scan(&out1, 0).is_none());
+
+    // Tampered ephemeral key or identity point fails detection
+    let bad_out = StealthOutput {
+        ephemeral_pk: out2.ephemeral_pk,
+        output_pk: out1.output_pk,
+    };
+    assert!(vk.detect(&bad_out, 0).is_none());
+    assert!(vk
+        .detect(
+            &StealthOutput {
+                ephemeral_pk: Point::IDENTITY,
+                output_pk: out1.output_pk,
+            },
+            0,
+        )
+        .is_none());
+
+    // Recovered spend key matches out1.output_pk and signs a real libsecp256k1 BIP-340 signature
+    let recovered_sk = recip.scan(&out1, 0).unwrap();
+    assert_eq!(Point::GENERATOR.smul(recovered_sk), out1.output_pk);
+    let secp = Secp256k1::new();
+    let sk_bytes = recovered_sk.to_be_bytes_vec();
+    let secp_sk = SecretKey::from_slice(&sk_bytes).unwrap();
+    let kp = Keypair::from_secret_key(&secp, &secp_sk);
+    let msg = Message::from_digest([0x42u8; 32]);
+    let sig = secp.sign_schnorr_no_aux_rand(&msg, &kp);
+    let (xonly, _) = kp.x_only_public_key();
+    secp.verify_schnorr(&sig, &msg, &xonly).unwrap();
+
+    // Generic crypto-agility: NIST P-521 compiles & executes identically over the same trait
+    let p521_recip = StealthKeypair::<P521Group>::generate(&mut rng);
+    let p521_encoded = p521_recip.address.encode();
+    let p521_parsed = StealthAddress::<P521Group>::parse(&p521_encoded).unwrap();
+    let p521_out = StealthOutput::<P521Group>::derive(&mut rng, &p521_parsed, 0).unwrap();
+    let p521_rec_sk = p521_recip.scan(&p521_out, 0).unwrap();
+    assert_eq!(P521Point::GENERATOR.smul(p521_rec_sk), p521_out.output_pk);
+    assert!(p521_recip.scan(&p521_out, 1).is_none());
+}
+
+#[test]
+fn arbitrary_blinded_send_mod500_complement_and_phase2_burn_policy() {
+    use ark_shield_core::wallet_policy::{
+        count_mod500_complement_pairs, plan_arbitrary_blinded_send, ArbitrarySendPolicyCore,
+    };
+
+    // 6,123 sat from 10,000 Clean: exact mode exposes 1 mod-500 pair (623 + 377 = 1000)
+    let exact = plan_arbitrary_blinded_send(
+        10_000,
+        6_123,
+        16,
+        ArbitrarySendPolicyCore::ExactWithQuarantinedChange,
+    )
+    .unwrap();
+    let mut exact_leaves = exact.recip_clean.clone();
+    exact_leaves.extend(exact.recip_quarantined);
+    exact_leaves.extend(&exact.change_clean);
+    exact_leaves.extend(exact.change_quarantined);
+    assert_eq!(exact_leaves.iter().sum::<u64>(), 10_000);
+    assert_eq!(count_mod500_complement_pairs(&exact_leaves), 1);
+
+    // Phase2UnredeemedBurn eliminates sender odd leaf & drops mod-500 pairs to 0
+    let burn = plan_arbitrary_blinded_send(
+        10_000,
+        6_123,
+        16,
+        ArbitrarySendPolicyCore::Phase2UnredeemedBurn,
+    )
+    .unwrap();
+    assert!(burn.change_quarantined.is_none());
+    assert_eq!(burn.phase2_unredeemed_burn_sat, 377);
+    let mut burn_leaves = burn.recip_clean.clone();
+    burn_leaves.extend(burn.recip_quarantined);
+    burn_leaves.extend(&burn.change_clean);
+    assert_eq!(burn_leaves.iter().sum::<u64>() + burn.phase2_unredeemed_burn_sat, 10_000);
+    assert_eq!(count_mod500_complement_pairs(&burn_leaves), 0);
+
+    // Phase-1 fee burn anti-pattern check: (10,000 - 377) % 500 == 623 % 500 == 123
+    assert_eq!((10_000u64 - 377) % 500, 623 % 500);
+
+    // 9,800 sat from 10,500 Clean: 800 + 700 = 1500 ≡ 0 (mod 500)
+    let p9800 = plan_arbitrary_blinded_send(
+        10_500,
+        9_800,
+        16,
+        ArbitrarySendPolicyCore::ExactWithQuarantinedChange,
+    )
+    .unwrap();
+    assert_eq!(p9800.recip_quarantined, Some(800));
+    assert_eq!(p9800.change_quarantined, Some(700));
+    assert_eq!(p9800.phase2_unredeemed_burn_sat, 0);
+}
+
+#[test]
+fn pr1_bark_v093_board_mailbox_and_refresh_manager_guards() {
+    use ark_shield_core::session::bark_adapter::BarkWalletPrivacyGuard;
+    use ark_shield_core::wallet_policy::WalletInventory;
+
+    let mut rng = StdRng::seed_from_u64(0xB0A2_D033_2026);
+    let static_pt = Point::GENERATOR.smul(Scalar::random(&mut rng));
+    let static_mb = static_pt.to_compressed_bytes();
+    let static_mb_neg = static_pt.neg().to_compressed_bytes();
+    let eph_mb = Point::GENERATOR.smul(Scalar::random(&mut rng)).to_compressed_bytes();
+    let eph_mb_neg = Point::from_compressed_bytes(&eph_mb).unwrap().neg().to_compressed_bytes();
+    let zero_mb = [0x00u8; 33];
+
+    let mut guard_on = BarkWalletPrivacyGuard::new(WalletInventory::new()).with_shield_mode(true);
+    assert!(guard_on
+        .shield_mode_forbids_static_board_mailbox_id(&static_mb, &static_mb)
+        .is_err());
+    assert!(guard_on
+        .shield_mode_forbids_static_board_mailbox_id(&static_mb, &static_mb_neg)
+        .is_err());
+    assert!(guard_on
+        .shield_mode_forbids_static_board_mailbox_id(&static_mb, &zero_mb)
+        .is_err());
+    assert!(guard_on
+        .shield_mode_forbids_static_board_mailbox_id(&static_mb, &eph_mb)
+        .is_ok());
+    // Reusing an ephemeral board mailbox (or its negation) MUST fail!
+    assert!(guard_on
+        .shield_mode_forbids_static_board_mailbox_id(&static_mb, &eph_mb)
+        .is_err());
+    assert!(guard_on
+        .shield_mode_forbids_static_board_mailbox_id(&static_mb, &eph_mb_neg)
+        .is_err());
+
+    assert!(guard_on
+        .shield_mode_forbids_auto_delegated_refresh(false)
+        .is_err());
+    assert!(guard_on
+        .shield_mode_forbids_auto_delegated_refresh(true)
+        .is_ok());
+
+    let mut guard_off = BarkWalletPrivacyGuard::new(WalletInventory::new()).with_shield_mode(false);
+    assert!(guard_off
+        .shield_mode_forbids_static_board_mailbox_id(&static_mb, &static_mb)
+        .is_ok());
+    assert!(guard_off
+        .shield_mode_forbids_auto_delegated_refresh(false)
+        .is_ok());
+}
+
+#[test]
+fn crit3_ephemeral_pk_committed_in_receipt_proposal_and_global_cosigners() {
+    use ark_shield_core::ws_ark::{
+        proposal_digest, verify_global_cosigners_present, EquivocationFraudProof,
+    };
+
+    let mut rng = StdRng::seed_from_u64(0xE94E_C047_2026);
+    let asp_sec = Scalar::random(&mut rng);
+    let global_sk = Scalar::random(&mut rng);
+    let global_pk = Point::GENERATOR.smul(global_sk);
+    let signer = Bip340SchnorrSigner::random(&mut rng);
+    let asp_pk_bytes = signer.public_key_bytes();
+
+    // Global cosigner validation: reject identity & ASP collision
+    let bad_s1 = Bip340SchnorrSigner::random(&mut rng);
+    let bad_coord = WsArkCoordinator::<Secp256k1Group, Bip340SchnorrSigner>::new(
+        &mut rng, 900, 0, 1, 1_000, 900_000, 1, LockMode::PtlcAdaptor, asp_sec,
+        bad_s1, HashSet::new(),
+    );
+    let asp_l1 = bad_coord.asp_l1_pk;
+    assert!(bad_coord.with_global_cosign_pubkeys(vec![Point::IDENTITY]).is_err());
+    let bad_s2 = Bip340SchnorrSigner::random(&mut rng);
+    let bad_coord2 = WsArkCoordinator::<Secp256k1Group, Bip340SchnorrSigner>::new(
+        &mut rng, 901, 0, 1, 1_000, 900_000, 1, LockMode::PtlcAdaptor, asp_sec,
+        bad_s2, HashSet::new(),
+    );
+    assert!(bad_coord2.with_global_cosign_pubkeys(vec![asp_l1]).is_err());
+
+    let mut coord = WsArkCoordinator::<Secp256k1Group, Bip340SchnorrSigner>::new(
+        &mut rng, 902, 0, 1, 1_000, 900_000, 2, LockMode::PtlcAdaptor, asp_sec, signer,
+        HashSet::new(),
+    )
+    .with_global_cosign_pubkeys(vec![global_pk])
+    .unwrap();
+    let val_pp = coord.params.kvac_params.clone();
+    let p1_ctx = coord.phase1_context();
+
+    let mut creds = Vec::new();
+    for i in 0..2u8 {
+        let vid = [0x90 + i; 32];
+        let prev = OutPoint::new(Txid::from_byte_array([0xA0 + i; 32]), 0);
+        let o_sk = Scalar::random(&mut rng);
+        let o_pk = Point::GENERATOR.smul(o_sk);
+        let c_sk = Scalar::random(&mut rng);
+        let c_pk = Point::GENERATOR.smul(c_sk);
+        let ser = Scalar::random(&mut rng);
+        let (vreq, vst) = create_blind_issue_request::<Secp256k1Group, _>(
+            &mut rng, Scalar::from_u64(49_000), ser, true, &p1_ctx,
+        );
+        let ad_reqs = Vec::new();
+        let own_msg = input_attestation_digest(
+            &coord.params.digest(), &vid, prev, 50_000, 144, 0, c_pk, &vreq, &ad_reqs,
+        );
+        let own_sig = sign_bip340(&mut rng, o_sk, &own_msg);
+        let (resp, _) = coord.register_input(
+            &mut rng,
+            Phase1InputRegistration {
+                vtxo_id: vid, prev_outpoint: prev, amount_sat: 50_000,
+                input_exit_delta: 144, remaining_blocks: 0, owner_pk: o_pk,
+                cosigner_pk: c_pk, ownership_sig: own_sig, value_cred_req: vreq.clone(),
+                anti_dos_reqs: ad_reqs,
+            },
+        ).unwrap();
+        creds.push(user_verify_and_unblind(&coord.gens, &val_pp, &vreq, &resp, &vst, &p1_ctx).unwrap());
+    }
+
+    // Tor-exit mutating ephemeral_pk MUST fail OutBind/v3 verification!
+    let out0 = Point::GENERATOR.smul(Scalar::random(&mut rng));
+    let eph0 = Point::GENERATOR.smul(Scalar::random(&mut rng));
+    let tampered_eph = Point::GENERATOR.smul(Scalar::random(&mut rng));
+    let ctx0 = coord.phase2_context_for_output(out0, eph0);
+    let (r0, _) = prove_value_reissue_compact(
+        &mut rng, &coord.gens, &val_pp, std::slice::from_ref(&creds[0]), &[], 49_000, 0, &ctx0,
+    ).unwrap();
+    assert!(coord.register_anonymous_output(&mut rng, &r0, out0, tampered_eph).is_err());
+
+    let (rcpt0, _) = coord.register_anonymous_output(&mut rng, &r0, out0, eph0).unwrap();
+    assert!(rcpt0.verify::<Bip340SchnorrSigner>(&asp_pk_bytes));
+
+    // Reusing eph0 (or -eph0) for another output in the same round MUST fail!
+    let out1 = Point::GENERATOR.smul(Scalar::random(&mut rng));
+    let ctx1_dup = coord.phase2_context_for_output(out1, eph0);
+    let (r1_dup, _) = prove_value_reissue_compact(
+        &mut rng, &coord.gens, &val_pp, std::slice::from_ref(&creds[1]), &[], 49_000, 0, &ctx1_dup,
+    ).unwrap();
+    assert!(coord.register_anonymous_output(&mut rng, &r1_dup, out1, eph0).is_err());
+    let ctx1_neg = coord.phase2_context_for_output(out1, eph0.neg());
+    let (r1_neg, _) = prove_value_reissue_compact(
+        &mut rng, &coord.gens, &val_pp, std::slice::from_ref(&creds[1]), &[], 49_000, 0, &ctx1_neg,
+    ).unwrap();
+    assert!(coord.register_anonymous_output(&mut rng, &r1_neg, out1, eph0.neg()).is_err());
+
+    let eph1 = Point::GENERATOR.smul(Scalar::random(&mut rng));
+    let ctx1 = coord.phase2_context_for_output(out1, eph1);
+    let (r1, _) = prove_value_reissue_compact(
+        &mut rng, &coord.gens, &val_pp, std::slice::from_ref(&creds[1]), &[], 49_000, 0, &ctx1,
+    ).unwrap();
+    coord.register_anonymous_output(&mut rng, &r1, out1, eph1).unwrap();
+
+    // Proposal MUST include global_pk in its cosigner_ctx!
+    let proposal = coord.build_proposal(&mut rng).unwrap();
+    assert!(verify_global_cosigners_present(&proposal, &[global_pk]).is_ok());
+
+    // Malicious ASP mutating ONLY ephemeral_pk in proposal MUST be convicted by EquivocationFraudProof!
+    let mut bad_outputs = proposal.outputs.clone();
+    bad_outputs[0].ephemeral_pk = tampered_eph;
+    let bad_pd = proposal_digest(
+        proposal.round_id,
+        proposal.attempt_seq,
+        proposal.tx_round.compute_txid(),
+        proposal.vtxo_tree.root_tx.compute_txid(),
+        &bad_outputs,
+    );
+    let bad_sig = coord.receipt_signer.sign_digest(&mut rng, &bad_pd);
+    let fraud = EquivocationFraudProof {
+        receipt: rcpt0,
+        proposal_round_id: proposal.round_id,
+        proposal_attempt_seq: proposal.attempt_seq,
+        proposal_tx_round_txid: proposal.tx_round.compute_txid(),
+        proposal_vtxo_tree_root_txid: proposal.vtxo_tree.root_tx.compute_txid(),
+        proposal_outputs: bad_outputs,
+        proposal_asp_sig: bad_sig,
+    };
+    assert!(fraud.verify::<Bip340SchnorrSigner>(&asp_pk_bytes));
 }
