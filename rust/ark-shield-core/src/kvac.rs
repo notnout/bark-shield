@@ -194,6 +194,7 @@ pub struct BlindIssueResponse<G: PrimeGroup> {
     pub s_bx1: G::Scalar,
     pub s_bx2: G::Scalar,
     pub s_bx0_blind: G::Scalar,
+    pub s_r_iss: G::Scalar,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -316,7 +317,7 @@ fn honest_issue_challenge<G: PrimeGroup>(
     let name_len = (G::NAME.len() as u32).to_be_bytes();
     let ctx_len = (context.len() as u32).to_be_bytes();
     G::Scalar::hash_to_scalar(
-        "BarkShield/KVAC/HonestIssue/v2",
+        "BarkShield/KVAC/HonestIssue/v3",
         &[
             &name_len,
             G::NAME.as_bytes(),
@@ -579,7 +580,12 @@ fn verify_blind_issue_request_with_gens<G: PrimeGroup>(
     req: &BlindIssueRequest<G>,
     context: &[u8],
 ) -> bool {
-    if req.user_pk.is_identity() || req.ct1.has_identity() || req.ct2.has_identity() {
+    if req.user_pk.is_identity()
+        || req.user_pk == gens.h
+        || req.user_pk == gens.h_nf
+        || req.ct1.has_identity()
+        || req.ct2.has_identity()
+    {
         return false;
     }
     if req.revealed_m1.is_some() && !req.resp_m1.is_zero() {
@@ -631,6 +637,7 @@ pub fn issuer_blind_issue<G: PrimeGroup, R: RngCore>(
     }
     let pp = sk.public_params(gens);
     let mut b = G::Scalar::random(rng);
+    let mut r_iss = G::Scalar::random(rng);
 
     let mut bx0 = b.mul(sk.x0);
     let mut bx1 = b.mul(sk.x1);
@@ -642,18 +649,42 @@ pub fn issuer_blind_issue<G: PrimeGroup, R: RngCore>(
     let p_x1 = pp.x1_pub.smul(b);
     let p_x2 = pp.x2_pub.smul(b);
 
-    let e1_tilde = req.ct1.c1.smul(bx1).add(req.ct2.c1.smul(bx2));
-    let e2_tilde = gens
+    // Fresh issuer ElGamal re-randomization `(r_iss * G, r_iss * user_pk)` prevents
+    // leaking `(r1 * x1 + r2 * x2) * U` unblinded to a malicious user holding `(r1, r2)`.
+    let e1_tilde = gens
         .g
-        .smul(bx0)
+        .smul(r_iss)
+        .add(req.ct1.c1.smul(bx1))
+        .add(req.ct2.c1.smul(bx2));
+    let e2_tilde = req
+        .user_pk
+        .smul(r_iss)
+        .add(gens.g.smul(bx0))
         .add(req.ct1.c2.smul(bx1))
         .add(req.ct2.c2.smul(bx2));
+
+    if u.is_identity()
+        || p_cx0.is_identity()
+        || p_x1.is_identity()
+        || p_x2.is_identity()
+        || e1_tilde.is_identity()
+        || e2_tilde.is_identity()
+    {
+        b.zeroize();
+        r_iss.zeroize();
+        bx0.zeroize();
+        bx1.zeroize();
+        bx2.zeroize();
+        bx0_blind.zeroize();
+        return Err("degenerate identity point in blind issue response");
+    }
 
     let mut wb = G::Scalar::random(rng);
     let mut w_bx0 = G::Scalar::random(rng);
     let mut w_bx1 = G::Scalar::random(rng);
     let mut w_bx2 = G::Scalar::random(rng);
     let mut w_bx0b = G::Scalar::random(rng);
+    let mut w_r_iss = G::Scalar::random(rng);
 
     let t_u = gens.g.smul(wb);
     let t_b_cx0 = pp.c_x0.smul(wb);
@@ -663,10 +694,15 @@ pub fn issuer_blind_issue<G: PrimeGroup, R: RngCore>(
     let t_cx0 = gens.g.smul(w_bx0).add(gens.h.smul(w_bx0b));
     let t_x1 = gens.h.smul(w_bx1);
     let t_x2 = gens.h.smul(w_bx2);
-    let t_e1 = req.ct1.c1.smul(w_bx1).add(req.ct2.c1.smul(w_bx2));
-    let t_e2 = gens
+    let t_e1 = gens
         .g
-        .smul(w_bx0)
+        .smul(w_r_iss)
+        .add(req.ct1.c1.smul(w_bx1))
+        .add(req.ct2.c1.smul(w_bx2));
+    let t_e2 = req
+        .user_pk
+        .smul(w_r_iss)
+        .add(gens.g.smul(w_bx0))
         .add(req.ct1.c2.smul(w_bx1))
         .add(req.ct2.c2.smul(w_bx2));
 
@@ -688,10 +724,12 @@ pub fn issuer_blind_issue<G: PrimeGroup, R: RngCore>(
         s_bx1: w_bx1.add(chal.mul(bx1)),
         s_bx2: w_bx2.add(chal.mul(bx2)),
         s_bx0_blind: w_bx0b.add(chal.mul(bx0_blind)),
+        s_r_iss: w_r_iss.add(chal.mul(r_iss)),
     };
 
     // Zeroize all ephemeral issuer witness scalars before returning.
     b.zeroize();
+    r_iss.zeroize();
     bx0.zeroize();
     bx1.zeroize();
     bx2.zeroize();
@@ -701,6 +739,7 @@ pub fn issuer_blind_issue<G: PrimeGroup, R: RngCore>(
     w_bx1.zeroize();
     w_bx2.zeroize();
     w_bx0b.zeroize();
+    w_r_iss.zeroize();
 
     Ok(resp)
 }
@@ -742,15 +781,16 @@ pub fn user_verify_and_unblind<G: PrimeGroup>(
         .sub(resp.p_cx0.smul(c));
     let t_x1 = gens.h.smul(resp.s_bx1).sub(resp.p_x1.smul(c));
     let t_x2 = gens.h.smul(resp.s_bx2).sub(resp.p_x2.smul(c));
-    let t_e1 = req
-        .ct1
-        .c1
-        .smul(resp.s_bx1)
+    let t_e1 = gens
+        .g
+        .smul(resp.s_r_iss)
+        .add(req.ct1.c1.smul(resp.s_bx1))
         .add(req.ct2.c1.smul(resp.s_bx2))
         .sub(resp.e1_tilde.smul(c));
-    let t_e2 = gens
-        .g
-        .smul(resp.s_bx0)
+    let t_e2 = req
+        .user_pk
+        .smul(resp.s_r_iss)
+        .add(gens.g.smul(resp.s_bx0))
         .add(req.ct1.c2.smul(resp.s_bx1))
         .add(req.ct2.c2.smul(resp.s_bx2))
         .sub(resp.e2_tilde.smul(c));
@@ -781,6 +821,9 @@ pub fn user_verify_and_unblind<G: PrimeGroup>(
     }
 
     let u_prime = resp.e2_tilde.sub(resp.e1_tilde.smul(user_state.k));
+    if u_prime.is_identity() {
+        return Err("degenerate unblinded MAC");
+    }
     Ok(Credential {
         m1: user_state.m1,
         m2: user_state.m2,
@@ -1735,5 +1778,117 @@ impl<G: PrimeGroup> AntiDosPresentation<G> {
         }
         spent_nullifiers.insert(nf_bytes);
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rand::rngs::StdRng;
+    use rand::SeedableRng;
+
+    #[test]
+    fn r_iss_blocks_e1_tilde_inflation_and_r_iss_zero_counterexample() {
+        let mut rng = StdRng::seed_from_u64(0x52_15_50_00_00_00_00_01);
+        let gens = KvacGens::<Secp256k1Group>::standard();
+        let sk = IssuerSecretKey::<Secp256k1Group>::random(&mut rng);
+        let pp = sk.public_params(&gens);
+        let ctx = b"kvac-unit-r-iss-check";
+
+        let m1 = <Secp256k1Group as PrimeGroup>::Scalar::from_u64(100_000);
+        let m2 = <Secp256k1Group as PrimeGroup>::Scalar::random(&mut rng);
+        let k = <Secp256k1Group as PrimeGroup>::Scalar::random(&mut rng);
+        let user_pk = <Secp256k1Group as PrimeGroup>::Point::GENERATOR.smul(k);
+        let r1 = <Secp256k1Group as PrimeGroup>::Scalar::random(&mut rng);
+        let r2 = <Secp256k1Group as PrimeGroup>::Scalar::random(&mut rng);
+        let ct1 = ElGamalCt::<Secp256k1Group>::encrypt(user_pk, m1, r1);
+        let ct2 = ElGamalCt::<Secp256k1Group>::encrypt(user_pk, m2, r2);
+        let wk = <Secp256k1Group as PrimeGroup>::Scalar::random(&mut rng);
+        let wm1 = <Secp256k1Group as PrimeGroup>::Scalar::random(&mut rng);
+        let wm2 = <Secp256k1Group as PrimeGroup>::Scalar::random(&mut rng);
+        let wr1 = <Secp256k1Group as PrimeGroup>::Scalar::random(&mut rng);
+        let wr2 = <Secp256k1Group as PrimeGroup>::Scalar::random(&mut rng);
+        let challenge = blind_req_challenge::<Secp256k1Group>(
+            &gens,
+            ctx,
+            None,
+            user_pk,
+            ct1,
+            ct2,
+            <Secp256k1Group as PrimeGroup>::Point::GENERATOR.smul(wk),
+            <Secp256k1Group as PrimeGroup>::Point::GENERATOR.smul(wr1),
+            <Secp256k1Group as PrimeGroup>::Point::GENERATOR
+                .smul(wm1)
+                .add(user_pk.smul(wr1)),
+            <Secp256k1Group as PrimeGroup>::Point::GENERATOR.smul(wr2),
+            <Secp256k1Group as PrimeGroup>::Point::GENERATOR
+                .smul(wm2)
+                .add(user_pk.smul(wr2)),
+        );
+        let req = BlindIssueRequest {
+            user_pk,
+            ct1,
+            ct2,
+            revealed_m1: None,
+            challenge,
+            resp_k: wk.add(challenge.mul(k)),
+            resp_m1: wm1.add(challenge.mul(m1)),
+            resp_m2: wm2.add(challenge.mul(m2)),
+            resp_r1: wr1.add(challenge.mul(r1)),
+            resp_r2: wr2.add(challenge.mul(r2)),
+        };
+        let st = BlindIssueUserState { k, m1, m2 };
+
+        // Counterexample: without r_iss (r_iss = 0), e1_tilde enables linear inflation on the SAME request.
+        let b = <Secp256k1Group as PrimeGroup>::Scalar::random(&mut rng);
+        let u0 = gens.g.smul(b);
+        let e1_no_riss = ct1.c1.smul(b.mul(sk.x1)).add(ct2.c1.smul(b.mul(sk.x2)));
+        let e2_no_riss = gens
+            .g
+            .smul(b.mul(sk.x0))
+            .add(ct1.c2.smul(b.mul(sk.x1)))
+            .add(ct2.c2.smul(b.mul(sk.x2)));
+        let u_prime0 = e2_no_riss.sub(e1_no_riss.smul(k));
+        let lam = <Secp256k1Group as PrimeGroup>::Scalar::from_u64(42);
+        let forged_no_riss = Credential {
+            m1: m1.add(lam.mul(r1)),
+            m2: m2.add(lam.mul(r2)),
+            u: u0,
+            u_prime: u_prime0.add(e1_no_riss.smul(lam)),
+        };
+        let (p_no_riss, _) =
+            build_show_presentation(&mut rng, &gens, &pp, &forged_no_riss, false, None, ctx);
+        assert!(
+            verify_show_presentation(&gens, &sk, &p_no_riss, ctx),
+            "sanity check: missing r_iss enables linear e1_tilde forgery"
+        );
+
+        // With patched issuer_blind_issue, fresh r_iss prevents the same forgery.
+        let resp = issuer_blind_issue(&mut rng, &gens, &sk, &req, ctx).expect("issue");
+        let cred = user_verify_and_unblind(&gens, &pp, &req, &resp, &st, ctx).expect("unblind");
+        let forged_patched = Credential {
+            m1: m1.add(lam.mul(r1)),
+            m2: m2.add(lam.mul(r2)),
+            u: cred.u,
+            u_prime: cred.u_prime.add(resp.e1_tilde.smul(lam)),
+        };
+        let (p_patched, _) =
+            build_show_presentation(&mut rng, &gens, &pp, &forged_patched, false, None, ctx);
+        assert!(
+            !verify_show_presentation(&gens, &sk, &p_patched, ctx),
+            "patched issuer_blind_issue must reject e1_tilde inflation"
+        );
+
+        // Also verify tamper on s_r_iss is rejected.
+        let mut bad = resp;
+        bad.s_r_iss = bad.s_r_iss.add(<Secp256k1Group as PrimeGroup>::Scalar::ONE);
+        assert!(user_verify_and_unblind(&gens, &pp, &req, &bad, &st, ctx).is_err());
+
+        // Reject degenerate user_pk == H or H_nf.
+        let mut h_req = req;
+        h_req.user_pk = gens.h;
+        assert!(!verify_blind_issue_request_with_gens(&gens, &h_req, ctx));
+        h_req.user_pk = gens.h_nf;
+        assert!(!verify_blind_issue_request_with_gens(&gens, &h_req, ctx));
     }
 }

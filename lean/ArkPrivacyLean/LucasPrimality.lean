@@ -1803,6 +1803,26 @@ theorem p521_cmz14_agm_euf_cma_bound
       3 * P521_N ^ (4 + Q) :=
   CmzAgm.cmz14_agm_euf_cma_bound rep hUNZ hFresh
 
+/-- **Unconditional `secp256k1` Full `BlindIssueResponse` CMZ14 AGM EUF-CMA Bound (`≤ 4 / SECP_N`)**. -/
+theorem secp256k1_cmz14_full_blind_issue_agm_euf_cma_bound
+    {Q : Nat} (rep : CmzAgm.FullBlindIssueAgmRep SECP_N Q)
+    (hUNZ : rep.uNonZero) (hFresh : rep.isFresh) :
+    CmzAgm.countFullBlindRoots SECP_N Q (CmzAgm.fullBlindPolyA rep) (CmzAgm.fullBlindPolyB rep) * SECP_N ≤
+      4 * SECP_N ^ (5 + 2 * Q) ∧
+    CmzAgm.countFullBlindRoots SECP_N Q (CmzAgm.fullBlindPolyA rep) (CmzAgm.fullBlindPolyB rep) ≤
+      4 * SECP_N ^ (4 + 2 * Q) :=
+  CmzAgm.cmz14_full_blind_issue_agm_euf_cma_bound rep hUNZ hFresh
+
+/-- **Unconditional NIST `P-521` Full `BlindIssueResponse` CMZ14 AGM EUF-CMA Bound (`≤ 4 / P521_N`)**. -/
+theorem p521_cmz14_full_blind_issue_agm_euf_cma_bound
+    {Q : Nat} (rep : CmzAgm.FullBlindIssueAgmRep P521_N Q)
+    (hUNZ : rep.uNonZero) (hFresh : rep.isFresh) :
+    CmzAgm.countFullBlindRoots P521_N Q (CmzAgm.fullBlindPolyA rep) (CmzAgm.fullBlindPolyB rep) * P521_N ≤
+      4 * P521_N ^ (5 + 2 * Q) ∧
+    CmzAgm.countFullBlindRoots P521_N Q (CmzAgm.fullBlindPolyA rep) (CmzAgm.fullBlindPolyB rep) ≤
+      4 * P521_N ^ (4 + 2 * Q) :=
+  CmzAgm.cmz14_full_blind_issue_agm_euf_cma_bound rep hUNZ hFresh
+
 /-- **Unconditional NIST `P-521` ElGamal IND-CPA ≤ DDH Concrete Reduction**. -/
 theorem p521_elgamal_indcpa_le_ddh
     {G : Type} [PrimeGroup G P521_N]

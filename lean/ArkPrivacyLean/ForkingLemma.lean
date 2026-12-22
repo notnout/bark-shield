@@ -565,6 +565,54 @@ private theorem sigma_3_extract {P0 P1 P2 Y : G}
       Scalar.mul_comm invDiff (s1c - s2c)] at hMul
   exact hMul.symm
 
+private theorem sigma_4_extract {PR P0 P1 P2 Y : G}
+    {c1 c2 s1r s1a s1b s1c s2r s2a s2b s2c invDiff : Scalar q}
+    (hInv : (c1 - c2) * invDiff = 1)
+    (hEq : sub (add (smul s1r PR) (add (smul s1a P0) (add (smul s1b P1) (smul s1c P2)))) (smul c1 Y) =
+           sub (add (smul s2r PR) (add (smul s2a P0) (add (smul s2b P1) (smul s2c P2)))) (smul c2 Y)) :
+    Y = add (smul ((s1r - s2r) * invDiff) PR)
+            (add (smul ((s1a - s2a) * invDiff) P0)
+                 (add (smul ((s1b - s2b) * invDiff) P1) (smul ((s1c - s2c) * invDiff) P2))) := by
+  have hSub := sub_eq_sub_iff_add hEq
+  have hAddSub :
+      sub (add (smul s1r PR) (add (smul s1a P0) (add (smul s1b P1) (smul s1c P2))))
+          (add (smul s2r PR) (add (smul s2a P0) (add (smul s2b P1) (smul s2c P2)))) =
+      add (smul (s1r - s2r) PR)
+          (add (smul (s1a - s2a) P0)
+               (add (smul (s1b - s2b) P1) (smul (s1c - s2c) P2))) := by
+    apply add_right_cancel
+      (z := add (smul s2r PR) (add (smul s2a P0) (add (smul s2b P1) (smul s2c P2))))
+    rw [sub_add_cancel]
+    let AR := smul (s1r - s2r) PR; let BR := smul s2r PR
+    let A0 := smul (s1a - s2a) P0; let B0 := smul s2a P0
+    let A1 := smul (s1b - s2b) P1; let B1 := smul s2b P1
+    let A2 := smul (s1c - s2c) P2; let B2 := smul s2c P2
+    have hSwap2 : add (add A1 A2) (add B1 B2) = add (add A1 B1) (add A2 B2) := by
+      rw [add_assoc, ← add_assoc A2 B1 B2, add_comm A2 B1, add_assoc B1 A2 B2, ← add_assoc]
+    have hSwap3 : add (add A0 (add A1 A2)) (add B0 (add B1 B2)) =
+        add (add A0 B0) (add (add A1 B1) (add A2 B2)) := by
+      rw [add_assoc, ← add_assoc (add A1 A2) B0 (add B1 B2), add_comm (add A1 A2) B0,
+          add_assoc B0 (add A1 A2) (add B1 B2), ← add_assoc, hSwap2]
+    have hSwap4 : add (add AR (add A0 (add A1 A2))) (add BR (add B0 (add B1 B2))) =
+        add (add AR BR) (add (add A0 B0) (add (add A1 B1) (add A2 B2))) := by
+      rw [add_assoc, ← add_assoc (add A0 (add A1 A2)) BR (add B0 (add B1 B2)),
+          add_comm (add A0 (add A1 A2)) BR,
+          add_assoc BR (add A0 (add A1 A2)) (add B0 (add B1 B2)), ← add_assoc, hSwap3]
+    change add (smul s1r PR) (add (smul s1a P0) (add (smul s1b P1) (smul s1c P2))) =
+      add (add AR (add A0 (add A1 A2))) (add BR (add B0 (add B1 B2)))
+    rw [hSwap4]
+    dsimp only [AR, A0, A1, A2, BR, B0, B1, B2]
+    rw [← smul_add_scalar, ← smul_add_scalar, ← smul_add_scalar, ← smul_add_scalar,
+        Scalar.sub_add_cancel, Scalar.sub_add_cancel, Scalar.sub_add_cancel, Scalar.sub_add_cancel]
+  rw [hAddSub, ← smul_sub_scalar] at hSub
+  have hMul := congrArg (smul invDiff) hSub
+  rw [smul_add_point, smul_add_point, smul_add_point,
+      ← smul_mul, ← smul_mul, ← smul_mul, ← smul_mul, ← smul_mul,
+      Scalar.mul_comm invDiff (c1 - c2), hInv, smul_one,
+      Scalar.mul_comm invDiff (s1r - s2r), Scalar.mul_comm invDiff (s1a - s2a),
+      Scalar.mul_comm invDiff (s1b - s2b), Scalar.mul_comm invDiff (s1c - s2c)] at hMul
+  exact hMul.symm
+
 /-- Schnorr Sigma-protocol verifier equation: `s * G - c * Y = T`. -/
 def schnorrVerify (Y T : G) (c s : Scalar q) : Prop :=
   sub (smul s gen) (smul c Y) = T
@@ -597,18 +645,19 @@ theorem schnorr_special_soundness_extract
 -/
 theorem honest_issue_fork_extracts_issuer_keys
     (gens : Kvac.KvacGens q G) (pp : Kvac.IssuerPublicParams G)
-    (ct1 ct2 : Kvac.ElGamalCt G)
+    (userPk : G) (ct1 ct2 : Kvac.ElGamalCt G)
     (stmt : Kvac.HonestIssueStatement G)
     (ann : Kvac.HonestIssueAnnouncements G)
     (c1 c2 invDiff : Scalar q)
     (resp1 resp2 : Kvac.HonestIssueResponses q)
     (_hne : c1 ≠ c2)
     (hInv : (c1 - c2) * invDiff = 1)
-    (hAcc1 : Kvac.verifyHonestIssueAnnouncements gens pp ct1 ct2 stmt c1 resp1 = ann)
-    (hAcc2 : Kvac.verifyHonestIssueAnnouncements gens pp ct1 ct2 stmt c2 resp2 = ann)
+    (hAcc1 : Kvac.verifyHonestIssueAnnouncements gens pp userPk ct1 ct2 stmt c1 resp1 = ann)
+    (hAcc2 : Kvac.verifyHonestIssueAnnouncements gens pp userPk ct1 ct2 stmt c2 resp2 = ann)
     (bInv : Scalar q)
     (hbInv : ((resp1.sB - resp2.sB) * invDiff) * bInv = 1) :
     let b := (resp1.sB - resp2.sB) * invDiff
+    let rIss := (resp1.sRIss - resp2.sRIss) * invDiff
     let bx0 := (resp1.sBx0 - resp2.sBx0) * invDiff
     let bx1 := (resp1.sBx1 - resp2.sBx1) * invDiff
     let bx2 := (resp1.sBx2 - resp2.sBx2) * invDiff
@@ -616,7 +665,7 @@ theorem honest_issue_fork_extracts_issuer_keys
     let sk : Kvac.IssuerSecretKey q := ⟨bx0 * bInv, bx1 * bInv, bx2 * bInv, bx0Blind * bInv⟩
     Kvac.derivePublicParams gens sk = pp ∧
     ({ u := stmt.u, e1Tilde := stmt.e1Tilde, e2Tilde := stmt.e2Tilde } : Kvac.BlindIssueResp G) =
-      Kvac.issuerBlindIssue sk b ct1 ct2 := by
+      Kvac.issuerBlindIssue sk userPk b rIss ct1 ct2 := by
   have hAnnEq := hAcc1.trans hAcc2.symm
   have hTU : sub (smul resp1.sB (gen : G)) (smul c1 stmt.u) =
              sub (smul resp2.sB gen) (smul c2 stmt.u) :=
@@ -639,13 +688,17 @@ theorem honest_issue_fork_extracts_issuer_keys
   have hTX2 : sub (smul resp1.sBx2 gens.h) (smul c1 stmt.pX2) =
               sub (smul resp2.sBx2 gens.h) (smul c2 stmt.pX2) :=
     congrArg Kvac.HonestIssueAnnouncements.tX2 hAnnEq
-  have hTE1 : sub (add (smul resp1.sBx1 ct1.c1) (smul resp1.sBx2 ct2.c1)) (smul c1 stmt.e1Tilde) =
-              sub (add (smul resp2.sBx1 ct1.c1) (smul resp2.sBx2 ct2.c1)) (smul c2 stmt.e1Tilde) :=
+  have hTE1 : sub (add (smul resp1.sRIss (gen : G))
+                       (add (smul resp1.sBx1 ct1.c1) (smul resp1.sBx2 ct2.c1))) (smul c1 stmt.e1Tilde) =
+              sub (add (smul resp2.sRIss gen)
+                       (add (smul resp2.sBx1 ct1.c1) (smul resp2.sBx2 ct2.c1))) (smul c2 stmt.e1Tilde) :=
     congrArg Kvac.HonestIssueAnnouncements.tE1 hAnnEq
-  have hTE2 : sub (add (smul resp1.sBx0 (gen : G))
-                       (add (smul resp1.sBx1 ct1.c2) (smul resp1.sBx2 ct2.c2))) (smul c1 stmt.e2Tilde) =
-              sub (add (smul resp2.sBx0 gen)
-                       (add (smul resp2.sBx1 ct1.c2) (smul resp2.sBx2 ct2.c2))) (smul c2 stmt.e2Tilde) :=
+  have hTE2 : sub (add (smul resp1.sRIss userPk)
+                       (add (smul resp1.sBx0 (gen : G))
+                            (add (smul resp1.sBx1 ct1.c2) (smul resp1.sBx2 ct2.c2)))) (smul c1 stmt.e2Tilde) =
+              sub (add (smul resp2.sRIss userPk)
+                       (add (smul resp2.sBx0 gen)
+                            (add (smul resp2.sBx1 ct1.c2) (smul resp2.sBx2 ct2.c2)))) (smul c2 stmt.e2Tilde) :=
     congrArg Kvac.HonestIssueAnnouncements.tE2 hAnnEq
   have hU := sigma_1_extract hInv hTU
   have hBCx0 := sigma_1_extract hInv hTBCx0
@@ -654,13 +707,14 @@ theorem honest_issue_fork_extracts_issuer_keys
   have hCx0 := sigma_2_extract hInv hTCx0
   have hX1 := sigma_1_extract hInv hTX1
   have hX2 := sigma_1_extract hInv hTX2
-  have hE1 := sigma_2_extract hInv hTE1
-  have hE2 := sigma_3_extract hInv hTE2
+  have hE1 := sigma_3_extract hInv hTE1
+  have hE2 := sigma_4_extract hInv hTE2
   have hRelCx0 := hBCx0.symm.trans hCx0
   have hRelX1 := hBX1.symm.trans hX1
   have hRelX2 := hBX2.symm.trans hX2
-  have hMain := Kvac.honest_issue_extracted_mac_exact gens pp ct1 ct2
+  have hMain := Kvac.honest_issue_extracted_mac_exact gens pp userPk ct1 ct2
     ((resp1.sB - resp2.sB) * invDiff) bInv
+    ((resp1.sRIss - resp2.sRIss) * invDiff)
     ((resp1.sBx0 - resp2.sBx0) * invDiff)
     ((resp1.sBx1 - resp2.sBx1) * invDiff)
     ((resp1.sBx2 - resp2.sBx2) * invDiff)
@@ -759,6 +813,7 @@ theorem sigma_rom_extraction_bound {Q R H : Nat} [DecidableEq G]
 structure RomHonestIssueProver (Q R H : Nat) (q : Nat) [PrimeOrder q] (G : Type) [PrimeGroup G q] where
   gens : Kvac.KvacGens q G
   pp : Kvac.IssuerPublicParams G
+  userPk : G
   ct1 : Kvac.ElGamalCt G
   ct2 : Kvac.ElGamalCt G
   stmt : Kvac.HonestIssueStatement G
@@ -770,29 +825,30 @@ structure RomHonestIssueProver (Q R H : Nat) (q : Nat) [PrimeOrder q] (G : Type)
   resp : Fin Q → Fin R → Fin H → Kvac.HonestIssueResponses q
   sound_on_acc : ∀ (i : Fin Q) (r : Fin R) (h : Fin H),
     accQ i r h = true →
-    Kvac.verifyHonestIssueAnnouncements gens pp ct1 ct2 stmt (chalOf h) (resp i r h) = ann i r
+    Kvac.verifyHonestIssueAnnouncements gens pp userPk ct1 ct2 stmt (chalOf h) (resp i r h) = ann i r
 
-/-- Explicit constructive `HonestIssue` extractor producing `(b, sk)` from a ROM fork. -/
+/-- Explicit constructive `HonestIssue` extractor producing `(b, rIss, sk)` from a ROM fork. -/
 def romHonestIssueExtract {Q R H : Nat} (P : RomHonestIssueProver Q R H q G)
-    (i : Fin Q) (r : Fin R) (h1 h2 : Fin H) : Scalar q × Kvac.IssuerSecretKey q :=
+    (i : Fin Q) (r : Fin R) (h1 h2 : Fin H) : Scalar q × Scalar q × Kvac.IssuerSecretKey q :=
   let invDiff := scalarInv (P.chalOf h1 - P.chalOf h2)
   let r1 := P.resp i r h1
   let r2 := P.resp i r h2
   let b := (r1.sB - r2.sB) * invDiff
+  let rIss := (r1.sRIss - r2.sRIss) * invDiff
   let bInv := scalarInv b
   let bx0 := (r1.sBx0 - r2.sBx0) * invDiff
   let bx1 := (r1.sBx1 - r2.sBx1) * invDiff
   let bx2 := (r1.sBx2 - r2.sBx2) * invDiff
   let bx0Blind := (r1.sBx0Blind - r2.sBx0Blind) * invDiff
-  (b, ⟨bx0 * bInv, bx1 * bInv, bx2 * bInv, bx0Blind * bInv⟩)
+  (b, rIss, ⟨bx0 * bInv, bx1 * bInv, bx2 * bInv, bx0Blind * bInv⟩)
 
 theorem romHonestIssueExtract_valid {Q R H : Nat} (P : RomHonestIssueProver Q R H q G)
     (i : Fin Q) (r : Fin R) (h1 h2 : Fin H)
     (hne : h1 ≠ h2) (hAcc1 : P.accQ i r h1 = true) (hAcc2 : P.accQ i r h2 = true) :
-    let (b, sk) := romHonestIssueExtract P i r h1 h2
+    let (b, rIss, sk) := romHonestIssueExtract P i r h1 h2
     Kvac.derivePublicParams P.gens sk = P.pp ∧
     ({ u := P.stmt.u, e1Tilde := P.stmt.e1Tilde, e2Tilde := P.stmt.e2Tilde } : Kvac.BlindIssueResp G) =
-      Kvac.issuerBlindIssue sk b P.ct1 P.ct2 := by
+      Kvac.issuerBlindIssue sk P.userPk b rIss P.ct1 P.ct2 := by
   have hcNe : P.chalOf h1 ≠ P.chalOf h2 := fun hEq => hne (P.chalOf_inj h1 h2 hEq)
   have hDiffNe : P.chalOf h1 - P.chalOf h2 ≠ 0 := fun h0 => hcNe (Scalar.sub_eq_zero h0)
   let invDiff := scalarInv (P.chalOf h1 - P.chalOf h2)
@@ -810,19 +866,19 @@ theorem romHonestIssueExtract_valid {Q R H : Nat} (P : RomHonestIssueProver Q R 
     change smul b gen = zero
     rw [hb0, smul_zero]
   have hbInv : b * scalarInv b = 1 := mul_scalarInv hbNe
-  exact honest_issue_fork_extracts_issuer_keys P.gens P.pp P.ct1 P.ct2 P.stmt (P.ann i r)
+  exact honest_issue_fork_extracts_issuer_keys P.gens P.pp P.userPk P.ct1 P.ct2 P.stmt (P.ann i r)
     (P.chalOf h1) (P.chalOf h2) invDiff (P.resp i r h1) (P.resp i r h2)
     hcNe hInv (P.sound_on_acc i r h1 hAcc1) (P.sound_on_acc i r h2 hAcc2)
     (scalarInv b) hbInv
 
-/-- Exact count of ROM forks that constructively extract `sk` binding `P.pp` and the blind MAC. -/
+/-- Exact count of ROM forks that constructively extract `(b, rIss, sk)` binding `P.pp` and the blind MAC. -/
 def extractedHonestIssueForksCount {Q R H : Nat} [DecidableEq G]
     (P : RomHonestIssueProver Q R H q G) : Nat :=
   ((List.finRange Q).map (fun i =>
     countTrue (forkPairSpace R H) (fun t =>
       let res := romHonestIssueExtract P i t.1 t.2.1 t.2.2
-      let pp' := Kvac.derivePublicParams P.gens res.2
-      let resp' := Kvac.issuerBlindIssue res.2 res.1 P.ct1 P.ct2
+      let pp' := Kvac.derivePublicParams P.gens res.2.2
+      let resp' := Kvac.issuerBlindIssue res.2.2 P.userPk res.1 res.2.1 P.ct1 P.ct2
       decide (t.2.1 ≠ t.2.2) &&
       P.accQ i t.1 t.2.1 &&
       P.accQ i t.1 t.2.2 &&
@@ -860,20 +916,23 @@ theorem honest_issue_rom_extraction_bound {Q R H : Nat} [DecidableEq G]
         · have hNeProp : t.2.1 ≠ t.2.2 := of_decide_eq_true hNe
           have hValid := romHonestIssueExtract_valid P i t.1 t.2.1 t.2.2 hNeProp h1 h2
           rcases hValid with ⟨hPp, hResp⟩
-          have h1' : (Kvac.derivePublicParams P.gens (romHonestIssueExtract P i t.1 t.2.1 t.2.2).2).cX0 = P.pp.cX0 :=
+          have h1' : (Kvac.derivePublicParams P.gens (romHonestIssueExtract P i t.1 t.2.1 t.2.2).2.2).cX0 = P.pp.cX0 :=
             congrArg Kvac.IssuerPublicParams.cX0 hPp
-          have h2' : (Kvac.derivePublicParams P.gens (romHonestIssueExtract P i t.1 t.2.1 t.2.2).2).x1Pub = P.pp.x1Pub :=
+          have h2' : (Kvac.derivePublicParams P.gens (romHonestIssueExtract P i t.1 t.2.1 t.2.2).2.2).x1Pub = P.pp.x1Pub :=
             congrArg Kvac.IssuerPublicParams.x1Pub hPp
-          have h3' : (Kvac.derivePublicParams P.gens (romHonestIssueExtract P i t.1 t.2.1 t.2.2).2).x2Pub = P.pp.x2Pub :=
+          have h3' : (Kvac.derivePublicParams P.gens (romHonestIssueExtract P i t.1 t.2.1 t.2.2).2.2).x2Pub = P.pp.x2Pub :=
             congrArg Kvac.IssuerPublicParams.x2Pub hPp
-          have h4' : (Kvac.issuerBlindIssue (romHonestIssueExtract P i t.1 t.2.1 t.2.2).2
-                        (romHonestIssueExtract P i t.1 t.2.1 t.2.2).1 P.ct1 P.ct2).u = P.stmt.u :=
+          have h4' : (Kvac.issuerBlindIssue (romHonestIssueExtract P i t.1 t.2.1 t.2.2).2.2 P.userPk
+                        (romHonestIssueExtract P i t.1 t.2.1 t.2.2).1
+                        (romHonestIssueExtract P i t.1 t.2.1 t.2.2).2.1 P.ct1 P.ct2).u = P.stmt.u :=
             (congrArg Kvac.BlindIssueResp.u hResp).symm
-          have h5' : (Kvac.issuerBlindIssue (romHonestIssueExtract P i t.1 t.2.1 t.2.2).2
-                        (romHonestIssueExtract P i t.1 t.2.1 t.2.2).1 P.ct1 P.ct2).e1Tilde = P.stmt.e1Tilde :=
+          have h5' : (Kvac.issuerBlindIssue (romHonestIssueExtract P i t.1 t.2.1 t.2.2).2.2 P.userPk
+                        (romHonestIssueExtract P i t.1 t.2.1 t.2.2).1
+                        (romHonestIssueExtract P i t.1 t.2.1 t.2.2).2.1 P.ct1 P.ct2).e1Tilde = P.stmt.e1Tilde :=
             (congrArg Kvac.BlindIssueResp.e1Tilde hResp).symm
-          have h6' : (Kvac.issuerBlindIssue (romHonestIssueExtract P i t.1 t.2.1 t.2.2).2
-                        (romHonestIssueExtract P i t.1 t.2.1 t.2.2).1 P.ct1 P.ct2).e2Tilde = P.stmt.e2Tilde :=
+          have h6' : (Kvac.issuerBlindIssue (romHonestIssueExtract P i t.1 t.2.1 t.2.2).2.2 P.userPk
+                        (romHonestIssueExtract P i t.1 t.2.1 t.2.2).1
+                        (romHonestIssueExtract P i t.1 t.2.1 t.2.2).2.1 P.ct1 P.ct2).e2Tilde = P.stmt.e2Tilde :=
             (congrArg Kvac.BlindIssueResp.e2Tilde hResp).symm
           simp [h1', h2', h3', h4', h5', h6']
   rw [hEq]

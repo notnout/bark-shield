@@ -1,6 +1,6 @@
 # Bark-Shield Proof Dependency Graph
 
-Machine-checked dependency map across both Lean 4 workspaces — the zero-Mathlib core library [`lean/ArkPrivacyLean/`](../lean/ArkPrivacyLean/) (**266 audited theorems/instances** across 24 proof modules + `AxiomAudit` + `AxiomCheck`, Lean `v4.33.1`, compile-time `run_cmd` axiom gate) and the split VCV-io workspace [`lean-vcv/BarkShieldVcv/`](../lean-vcv/BarkShieldVcv/) (**15 audited declarations** across 4 proof modules + `Audit`, Lean `v4.36.0`, importing `../lean` directly via `srcDir = "../lean"`).
+Machine-checked dependency map across both Lean 4 workspaces — the zero-Mathlib core library [`lean/ArkPrivacyLean/`](../lean/ArkPrivacyLean/) (**272 audited theorems/instances** across 24 proof modules + `AxiomAudit` + `AxiomCheck`, Lean `v4.33.1`, compile-time `run_cmd` axiom gate) and the split VCV-io workspace [`lean-vcv/BarkShieldVcv/`](../lean-vcv/BarkShieldVcv/) (**15 audited declarations** across 4 proof modules + `Audit`, Lean `v4.36.0`, importing `../lean` directly via `srcDir = "../lean"`).
 
 Companion verification inventory: [`FORMAL_VERIFICATION.md`](./FORMAL_VERIFICATION.md)
 
@@ -43,7 +43,7 @@ flowchart TD
         M_ST["◐ StealthAddress.lean (9)<br/>bshield1 ECDH, Shared-Scan DDH, Intra-Ark"]:::part
         M_ARB["✓ ArbitraryAmountPrivacy.lean (4)<br/>Mod-500 Law, Fee Leak, Phase2 Burn"]:::done
         M_TOY["✓ ToyNonVacuity.lean (8)<br/>ToyGroup Instantiations (SECP_N & P521_N)"]:::done
-        M_AUD["✓ AxiomAudit.lean & AxiomCheck.lean<br/>Compile-Time run_cmd Gate (266 Decls)"]:::done
+        M_AUD["✓ AxiomAudit.lean & AxiomCheck.lean<br/>Compile-Time run_cmd Gate (272 Decls)"]:::done
     end
     style CERT fill:none,stroke:#868e96
 
@@ -64,7 +64,7 @@ flowchart TD
         M_COLL["✓ CollisionReduction.lean (6)<br/>Depth-10 Merkle -> SHA-256 Collision"]:::done
         M_FORK["◐ ForkingLemma.lean (9)<br/>Fixed-Stmt Bellare-Neven ROM Forking"]:::part
         M_IPA["◐ IpaExtraction.lean (6)<br/>6-8 Round Tree Extraction (Fixed P, x)"]:::part
-        M_AGM["◐ CmzAgmUnforgeability.lean (6)<br/>Static Non-Adaptive CMZ14 AGM <= 3/q"]:::part
+        M_AGM["◐ CmzAgmUnforgeability.lean (10)<br/>CMZ14 AGM <= 3/q & Full BlindIssue <= 4/q"]:::part
         M_WHIR["◐ WhirSoundnessComposition.lean (21)<br/>STIR QROM, F_p5 Bottleneck, F_p7/F_p8 BCIKS"]:::part
         M_ZK["◐ ZeroKnowledgeSimulation.lean (38)<br/>CMZ14 Unlinkability & Conditional WHIR HVZK"]:::part
         M_COMP["◐ CompositionSecurity.lean (24)<br/>Union-Bound Round Soundness & View Hybrids"]:::part

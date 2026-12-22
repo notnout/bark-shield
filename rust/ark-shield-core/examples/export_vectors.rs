@@ -9,7 +9,7 @@
 //! 4. `shrincs_vectors` (48B pk, height-11 2,048-leaf 1,461B stateful WOTS+C sig using `Node/v3` height+index
 //!    domain separation, strictly one-time 2,369B FORS fallback using `FORS/Node/v3` — 128-bit classical / 64-bit Grover PQ)
 //! 5. `bulletproof_vectors` (`secp256k1` 688B, `P-521` 1,402B, `AggregatedBulletproof51` `m=4` 820B,
-//!    plus `BSHW` v1 `RoundParams/v5`, `OutputInclusionReceipt`, `ValueReissueProof`, and 9-equation `HonestIssue/v2`)
+//!    plus `BSHW` v1 `RoundParams/v5`, `OutputInclusionReceipt`, `ValueReissueProof`, and 9-equation `HonestIssue/v3`)
 //! 6. `interactive_connector_gate_vector` (honest pre-broadcast connector forfeit gate)
 //! 7. `whir_stark_pq_vector` (real `log_w = 18` `Pq100` `1-in/1-chg/depth-10` `BSPQ` WHIR-STARK proof
 //!    with updated `MERKLE_NODE_IV = SHA256("BarkShield/WHIR/MerkleNode/IV/v1")`)

@@ -210,7 +210,7 @@ def barkShieldDomainTags : List String :=
     "BarkShield/KVAC/BlindReq/v2",
     "BarkShield/KVAC/H/v1",
     "BarkShield/KVAC/H_nf/v1",
-    "BarkShield/KVAC/HonestIssue/v2",
+    "BarkShield/KVAC/HonestIssue/v3",
     "BarkShield/KVAC/OutEq/v2",
     "BarkShield/KVAC/Show/v2",
     "BarkShield/LN/AntiDoS/v1",

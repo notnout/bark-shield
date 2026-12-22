@@ -557,6 +557,7 @@ impl<G: PrimeGroup> CanonicalWire for BlindIssueResponse<G> {
         w.write_scalar::<G>(self.s_bx1);
         w.write_scalar::<G>(self.s_bx2);
         w.write_scalar::<G>(self.s_bx0_blind);
+        w.write_scalar::<G>(self.s_r_iss);
     }
 
     fn decode_body(r: &mut WireReader<'_>) -> Result<Self, &'static str> {
@@ -573,6 +574,7 @@ impl<G: PrimeGroup> CanonicalWire for BlindIssueResponse<G> {
             s_bx1: r.read_scalar::<G>()?,
             s_bx2: r.read_scalar::<G>()?,
             s_bx0_blind: r.read_scalar::<G>()?,
+            s_r_iss: r.read_scalar::<G>()?,
         })
     }
 }

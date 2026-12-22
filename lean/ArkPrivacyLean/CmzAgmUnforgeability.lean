@@ -1853,4 +1853,1017 @@ theorem cmz14_agm_euf_cma_bound_deg2 {Q : Nat} (rep : AgmForgeryRep q Q)
 
 end CmzAgmReduction
 
+/-! ### 6. Full `BlindIssueResponse` AGM Reduction (`E_{1,i}`, `P_{cx0,i}`, `P_{x1,i}`, `P_{x2,i}`) & `r_iss = 0` Counterexample -/
+
+section FullBlindIssueAgmReduction
+
+variable {q : Nat} [PrimeOrder q]
+
+/--
+  **Theorem (Constructive Counterexample — Missing `r_iss` Enables Unlimited Linear Forgery):**
+  If an issuer omits fresh ElGamal re-randomization (`r_iss = 0`), then `e1Unblinded` equals
+  `b * (x1 * r1 + x2 * r2) * G`. For ANY valid MAC `(u = b*G, uPrime)` on `(m1, m2)` and
+  ANY scalar `lam`, the tuple `(u, uPrime + lam * e1Unblinded)` is a valid MAC on the
+  forged attributes `(m1 + lam * r1, m2 + lam * r2)`.
+  (Constructive: depends on zero classical axioms.)
+-/
+theorem cmz14_missing_r_iss_forgery_exists {G : Type} [PrimeGroup G q]
+    (sk : Kvac.IssuerSecretKey q) (b m1 m2 r1 r2 lam : Scalar q)
+    (mac : Kvac.Mac G)
+    (hU : mac.u = smul b gen)
+    (hValid : Kvac.validMac sk m1 m2 mac) :
+    let e1Unblinded : G := smul b (add (smul (sk.x1 * r1) gen) (smul (sk.x2 * r2) gen))
+    let forgedMac : Kvac.Mac G := { u := mac.u, uPrime := add mac.uPrime (smul lam e1Unblinded) }
+    Kvac.validMac sk (m1 + lam * r1) (m2 + lam * r2) forgedMac := by
+  dsimp only [Kvac.validMac]
+  refine ⟨hValid.1, ?_⟩
+  rw [hValid.2, hU]
+  have hE1 : smul lam (smul b (add (smul (sk.x1 * r1) (gen : G)) (smul (sk.x2 * r2) gen))) =
+      smul (sk.x1 * (lam * r1) + sk.x2 * (lam * r2)) (smul b gen) := by
+    rw [smul_add_point, smul_add_point, smul_add_scalar]
+    congr 1
+    · rw [← smul_mul, ← smul_mul, ← smul_mul]
+      congr 1
+      rw [Scalar.mul_comm lam b, Scalar.mul_assoc b lam (sk.x1 * r1),
+          Scalar.mul_comm lam (sk.x1 * r1), Scalar.mul_assoc sk.x1 r1 lam,
+          Scalar.mul_comm r1 lam, Scalar.mul_comm b]
+    · rw [← smul_mul, ← smul_mul, ← smul_mul]
+      congr 1
+      rw [Scalar.mul_comm lam b, Scalar.mul_assoc b lam (sk.x2 * r2),
+          Scalar.mul_comm lam (sk.x2 * r2), Scalar.mul_assoc sk.x2 r2 lam,
+          Scalar.mul_comm r2 lam, Scalar.mul_comm b]
+  rw [hE1, ← smul_add_scalar]
+  congr 1
+  rw [Scalar.left_distrib sk.x1 m1 (lam * r1), Scalar.left_distrib sk.x2 m2 (lam * r2)]
+  have hSwap := scalar_add4_swap (sk.x1 * m1) (sk.x2 * m2) (sk.x1 * (lam * r1)) (sk.x2 * (lam * r2))
+  calc sk.x0 + sk.x1 * m1 + sk.x2 * m2 + (sk.x1 * (lam * r1) + sk.x2 * (lam * r2))
+      = sk.x0 + (sk.x1 * m1 + sk.x2 * m2) + (sk.x1 * (lam * r1) + sk.x2 * (lam * r2)) := by
+        rw [Scalar.add_assoc sk.x0]
+    _ = sk.x0 + ((sk.x1 * m1 + sk.x2 * m2) + (sk.x1 * (lam * r1) + sk.x2 * (lam * r2))) := by
+        rw [Scalar.add_assoc]
+    _ = sk.x0 + ((sk.x1 * m1 + sk.x1 * (lam * r1)) + (sk.x2 * m2 + sk.x2 * (lam * r2))) := by
+        rw [hSwap]
+    _ = sk.x0 + (sk.x1 * m1 + sk.x1 * (lam * r1)) + (sk.x2 * m2 + sk.x2 * (lam * r2)) := by
+        rw [← Scalar.add_assoc]
+
+private theorem scalar_add_left_comm (a b c : Scalar q) : a + (b + c) = b + (a + c) := by
+  rw [← Scalar.add_assoc, Scalar.add_comm a b, Scalar.add_assoc]
+
+/-- Vector concatenation `Fin n → α` ++ `Fin m → α`. -/
+def appendVec {α : Type} {n m : Nat} (a : Fin n → α) (b : Fin m → α) : Fin (n + m) → α :=
+  fun i => if h : i.val < n then a ⟨i.val, h⟩ else b ⟨i.val - n, by omega⟩
+
+private theorem finDot_cast {n m : Nat} (h : n = m) (f g : Fin n → Scalar q) :
+    finDot f g = finDot (fun i : Fin m => f (i.cast h.symm)) (fun i : Fin m => g (i.cast h.symm)) := by
+  subst h; rfl
+
+private theorem finDot_appendVec {m : Nat} :
+    ∀ {n : Nat} (f1 g1 : Fin n → Scalar q) (f2 g2 : Fin m → Scalar q),
+      finDot (appendVec f1 f2) (appendVec g1 g2) = finDot f1 g1 + finDot f2 g2
+  | 0, f1, g1, f2, g2 => by
+    have h0 : finDot f1 g1 = 0 := rfl
+    rw [h0, Scalar.zero_add]
+    rw [finDot_cast (Nat.zero_add m) (appendVec f1 f2) (appendVec g1 g2)]
+    congr 1 <;> (funext i; dsimp [appendVec]; simp)
+  | n + 1, f1, g1, f2, g2 => by
+    have hCast : n + 1 + m = (n + m) + 1 := by omega
+    rw [finDot_cast hCast (appendVec f1 f2) (appendVec g1 g2)]
+    have hHeadF : appendVec f1 f2 ((⟨0, Nat.zero_lt_succ (n + m)⟩ : Fin ((n + m) + 1)).cast hCast.symm) =
+        f1 ⟨0, Nat.zero_lt_succ n⟩ := by
+      dsimp [appendVec]
+    have hHeadG : appendVec g1 g2 ((⟨0, Nat.zero_lt_succ (n + m)⟩ : Fin ((n + m) + 1)).cast hCast.symm) =
+        g1 ⟨0, Nat.zero_lt_succ n⟩ := by
+      dsimp [appendVec]
+    have hTailF : tailVec (fun i : Fin ((n + m) + 1) => appendVec f1 f2 (i.cast hCast.symm)) =
+        appendVec (tailVec f1) f2 := by
+      funext i; dsimp [tailVec, appendVec]
+      by_cases h : i.val < n
+      · have h' : i.val + 1 < n + 1 := by omega
+        simp [h, h']
+      · have h' : ¬ (i.val + 1 < n + 1) := by omega
+        have hSub : i.val + 1 - (n + 1) = i.val - n := by omega
+        simp [h, h', hSub]
+    have hTailG : tailVec (fun i : Fin ((n + m) + 1) => appendVec g1 g2 (i.cast hCast.symm)) =
+        appendVec (tailVec g1) g2 := by
+      funext i; dsimp [tailVec, appendVec]
+      by_cases h : i.val < n
+      · have h' : i.val + 1 < n + 1 := by omega
+        simp [h, h']
+      · have h' : ¬ (i.val + 1 < n + 1) := by omega
+        have hSub : i.val + 1 - (n + 1) = i.val - n := by omega
+        simp [h, h', hSub]
+    change appendVec f1 f2 ((⟨0, _⟩ : Fin ((n + m) + 1)).cast hCast.symm) *
+           appendVec g1 g2 ((⟨0, _⟩ : Fin ((n + m) + 1)).cast hCast.symm) +
+           finDot (tailVec (fun i : Fin ((n + m) + 1) => appendVec f1 f2 (i.cast hCast.symm)))
+                  (tailVec (fun i : Fin ((n + m) + 1) => appendVec g1 g2 (i.cast hCast.symm))) =
+           (f1 ⟨0, Nat.zero_lt_succ n⟩ * g1 ⟨0, Nat.zero_lt_succ n⟩ +
+            finDot (tailVec f1) (tailVec g1)) + finDot f2 g2
+    rw [hHeadF, hHeadG, hTailF, hTailG, finDot_appendVec (tailVec f1) (tailVec g1) f2 g2,
+        Scalar.add_assoc]
+
+omit [PrimeOrder q] in
+private theorem sumTuples_cast {n m : Nat} (h : n = m) (f : (Fin n → Scalar q) → Nat) :
+    sumTuples q n f = sumTuples q m (fun v => f (fun i => v (i.cast h))) := by
+  subst h; rfl
+
+omit [PrimeOrder q] in
+private theorem sumTuples_appendVec (m : Nat) :
+    ∀ (n : Nat) (f : (Fin (n + m) → Scalar q) → Nat),
+      sumTuples q (n + m) f =
+      sumTuples q n (fun a => sumTuples q m (fun b => f (appendVec a b)))
+  | 0, f => by
+    rw [sumTuples_cast (Nat.zero_add m) f]
+    dsimp [sumTuples]
+    apply congrArg (sumTuples q m)
+    funext b
+    apply congrArg f
+    funext i
+    dsimp [appendVec]
+    rfl
+  | n + 1, f => by
+    have hCast : n + 1 + m = (n + m) + 1 := by omega
+    rw [sumTuples_cast hCast f]
+    change sumTuples q (n + m) (fun tail =>
+        sumNatList ((allScalars q).map (fun v0 => f (fun i => consVec v0 tail (i.cast hCast))))) =
+      sumTuples q n (fun aTail =>
+        sumNatList ((allScalars q).map (fun v0 =>
+          sumTuples q m (fun b => f (appendVec (consVec v0 aTail) b)))))
+    rw [sumTuples_appendVec m n (fun tail =>
+      sumNatList ((allScalars q).map (fun v0 => f (fun i => consVec v0 tail (i.cast hCast)))))]
+    congr 1; funext aTail
+    have hComm : ∀ (k : Nat) (g : Scalar q → (Fin k → Scalar q) → Nat),
+        sumTuples q k (fun b => sumNatList ((allScalars q).map (fun v0 => g v0 b))) =
+        sumNatList ((allScalars q).map (fun v0 => sumTuples q k (fun b => g v0 b))) := by
+      intro k g
+      induction k with
+      | zero => rfl
+      | succ k ihk =>
+        dsimp [sumTuples]
+        have hInner : (fun bTail =>
+            sumNatList ((allScalars q).map (fun b0 =>
+              sumNatList ((allScalars q).map (fun v0 => g v0 (consVec b0 bTail)))))) =
+            (fun bTail =>
+              sumNatList ((allScalars q).map (fun v0 =>
+                sumNatList ((allScalars q).map (fun b0 => g v0 (consVec b0 bTail)))))) := by
+          funext bTail
+          have hSwapList : ∀ (l1 l2 : List (Scalar q)) (h : Scalar q → Scalar q → Nat),
+              sumNatList (l1.map (fun a => sumNatList (l2.map (fun b => h a b)))) =
+              sumNatList (l2.map (fun b => sumNatList (l1.map (fun a => h a b)))) := by
+            intro l1 l2 h
+            induction l1 with
+            | nil =>
+              induction l2 with
+              | nil => rfl
+              | cons b bs ihb => simp [sumNatList, sumNatList_const]
+            | cons a as iha =>
+              simp only [List.map_cons, sumNatList, iha]
+              rw [← sumNatList_add]
+          exact hSwapList (allScalars q) (allScalars q) (fun b0 v0 => g v0 (consVec b0 bTail))
+        rw [hInner, ihk (fun v0 bTail => sumNatList ((allScalars q).map (fun b0 => g v0 (consVec b0 bTail))))]
+    have hEqCons : ∀ (v0 : Scalar q) (b : Fin m → Scalar q),
+        (fun i : Fin (n + 1 + m) => consVec v0 (appendVec aTail b) (i.cast hCast)) =
+        appendVec (consVec v0 aTail) b := by
+      intro v0 b; funext i
+      rcases i with ⟨iv, hiv⟩
+      cases iv with
+      | zero => dsimp [consVec, appendVec]
+      | succ j =>
+        dsimp [consVec, appendVec]
+        by_cases h : j < n
+        · have h' : j + 1 < n + 1 := by omega
+          simp [h, h']
+        · have h' : ¬ (j + 1 < n + 1) := by omega
+          have hSub : j + 1 - (n + 1) = j - n := by omega
+          simp [h, h', hSub]
+    calc sumTuples q m (fun b =>
+            sumNatList ((allScalars q).map (fun v0 => f (fun i => consVec v0 (appendVec aTail b) (i.cast hCast)))))
+        = sumNatList ((allScalars q).map (fun v0 =>
+            sumTuples q m (fun b => f (fun i => consVec v0 (appendVec aTail b) (i.cast hCast))))) :=
+          hComm m (fun v0 b => f (fun i => consVec v0 (appendVec aTail b) (i.cast hCast)))
+      _ = sumNatList ((allScalars q).map (fun v0 =>
+            sumTuples q m (fun b => f (appendVec (consVec v0 aTail) b)))) := by
+          congr 1; apply List.map_congr_left; intro v0 _
+          congr 1; funext b; rw [hEqCons v0 b]
+
+/-- A single CMZ14 blind-issuance query `(m1, m2, r1, r2)` (with user-chosen ElGamal randomness). -/
+structure CmzBlindQuery (q : Nat) where
+  m1 : Scalar q
+  m2 : Scalar q
+  r1 : Scalar q
+  r2 : Scalar q
+
+/--
+  Full `BlindIssueResponse` AGM forgery representation after `Q` blind-issuance queries.
+  Covers EVERY group element returned by `issuer_blind_issue`:
+    `{G, H, cX0, x1Pub, x2Pub} ∪ {U_i, V_i, E_{1,i}, P_{cx0,i}, P_{x1,i}, P_{x2,i}}_{i < Q}`.
+  Note: `E_{2,i} = V_i + k_i * E_{1,i}` is already in the linear span of `{V_i, E_{1,i}}` for
+  adversary-known `k_i`, so representing `E_{2,i}` adds no extra basis dimension.
+-/
+structure FullBlindIssueAgmRep (q : Nat) (Q : Nat) where
+  queries : Fin Q → CmzBlindQuery q
+  m1Star  : Scalar q
+  m2Star  : Scalar q
+  uG      : Scalar q
+  uH      : Scalar q
+  uC      : Scalar q
+  uX1     : Scalar q
+  uX2     : Scalar q
+  uU      : Fin Q → Scalar q
+  uV      : Fin Q → Scalar q
+  uE1     : Fin Q → Scalar q
+  uP0     : Fin Q → Scalar q
+  uP1     : Fin Q → Scalar q
+  uP2     : Fin Q → Scalar q
+  vG      : Scalar q
+  vH      : Scalar q
+  vC      : Scalar q
+  vX1     : Scalar q
+  vX2     : Scalar q
+  vU      : Fin Q → Scalar q
+  vV      : Fin Q → Scalar q
+  vE1     : Fin Q → Scalar q
+  vP0     : Fin Q → Scalar q
+  vP1     : Fin Q → Scalar q
+  vP2     : Fin Q → Scalar q
+
+def FullBlindIssueAgmRep.uNonZero {Q : Nat} (rep : FullBlindIssueAgmRep q Q) : Prop :=
+  rep.uG ≠ 0 ∨ rep.uH ≠ 0 ∨ rep.uC ≠ 0 ∨ rep.uX1 ≠ 0 ∨ rep.uX2 ≠ 0 ∨
+  (∃ i : Fin Q, rep.uU i ≠ 0) ∨ (∃ i : Fin Q, rep.uV i ≠ 0) ∨
+  (∃ i : Fin Q, rep.uE1 i ≠ 0) ∨
+  (∃ i : Fin Q, rep.uP0 i ≠ 0) ∨ (∃ i : Fin Q, rep.uP1 i ≠ 0) ∨ (∃ i : Fin Q, rep.uP2 i ≠ 0)
+
+def FullBlindIssueAgmRep.isFresh {Q : Nat} (rep : FullBlindIssueAgmRep q Q) : Prop :=
+  ∀ i : Fin Q, rep.m1Star ≠ (rep.queries i).m1 ∨ rep.m2Star ≠ (rep.queries i).m2
+
+/-- Forget the extra blind-issuance basis fields to reuse `forgeryPolyBase` and `forgeryPolyH`. -/
+def FullBlindIssueAgmRep.toCore {Q : Nat} (rep : FullBlindIssueAgmRep q Q) : AgmForgeryRep q Q where
+  queries := fun i => ⟨(rep.queries i).m1, (rep.queries i).m2⟩
+  m1Star := rep.m1Star; m2Star := rep.m2Star
+  uG := rep.uG; uH := rep.uH; uC := rep.uC; uX1 := rep.uX1; uX2 := rep.uX2
+  uU := rep.uU; uV := rep.uV
+  vG := rep.vG; vH := rep.vH; vC := rep.vC; vX1 := rep.vX1; vX2 := rep.vX2
+  vU := rep.vU; vV := rep.vV
+
+/-- `b_i` coefficient slice (constant in `h_dlog`): adds `E1_i`'s `b_i` part and `P0_i`'s `x0` part. -/
+def fullBlindPolyBiA {Q : Nat} (rep : FullBlindIssueAgmRep q Q) (i : Fin Q) : QuadPoly q 4 where
+  const := rep.vU i
+  lin
+    | ⟨0, _⟩ => (rep.vV i + rep.vP0 i) - rep.uU i
+    | ⟨1, _⟩ => (rep.vV i * (rep.queries i).m1 + rep.vE1 i * (rep.queries i).r1) - rep.m1Star * rep.uU i
+    | ⟨2, _⟩ => (rep.vV i * (rep.queries i).m2 + rep.vE1 i * (rep.queries i).r2) - rep.m2Star * rep.uU i
+    | ⟨3, _⟩ => 0
+  quad a b :=
+    match a.val, b.val with
+    | 0, 0 => -(rep.uV i + rep.uP0 i)
+    | 0, 1 => -((rep.uV i * (rep.queries i).m1 + rep.uE1 i * (rep.queries i).r1) +
+                rep.m1Star * (rep.uV i + rep.uP0 i))
+    | 0, 2 => -((rep.uV i * (rep.queries i).m2 + rep.uE1 i * (rep.queries i).r2) +
+                rep.m2Star * (rep.uV i + rep.uP0 i))
+    | 1, 1 => -(rep.m1Star * (rep.uV i * (rep.queries i).m1 + rep.uE1 i * (rep.queries i).r1))
+    | 1, 2 => -(rep.m1Star * (rep.uV i * (rep.queries i).m2 + rep.uE1 i * (rep.queries i).r2) +
+                rep.m2Star * (rep.uV i * (rep.queries i).m1 + rep.uE1 i * (rep.queries i).r1))
+    | 2, 2 => -(rep.m2Star * (rep.uV i * (rep.queries i).m2 + rep.uE1 i * (rep.queries i).r2))
+    | _, _ => 0
+
+/-- `rIss_i` coefficient slice (purely `vE1_i - S* * uE1_i`). -/
+def fullBlindPolyRIss {Q : Nat} (rep : FullBlindIssueAgmRep q Q) (i : Fin Q) : QuadPoly q 4 where
+  const := rep.vE1 i
+  lin
+    | ⟨0, _⟩ => -rep.uE1 i
+    | ⟨1, _⟩ => -(rep.m1Star * rep.uE1 i)
+    | ⟨2, _⟩ => -(rep.m2Star * rep.uE1 i)
+    | ⟨3, _⟩ => 0
+  quad _ _ := 0
+
+/-- `b_i * h_dlog` coefficient slice: isolates `uP0_i, uP1_i, uP2_i, vP0_i, vP1_i, vP2_i`! -/
+def fullBlindPolyBiH {Q : Nat} (rep : FullBlindIssueAgmRep q Q) (i : Fin Q) : QuadPoly q 4 where
+  const := 0
+  lin
+    | ⟨0, _⟩ => 0
+    | ⟨1, _⟩ => rep.vP1 i
+    | ⟨2, _⟩ => rep.vP2 i
+    | ⟨3, _⟩ => rep.vP0 i
+  quad a b :=
+    match a.val, b.val with
+    | 0, 1 => -rep.uP1 i
+    | 0, 2 => -rep.uP2 i
+    | 0, 3 => -rep.uP0 i
+    | 1, 1 => -(rep.m1Star * rep.uP1 i)
+    | 1, 2 => -(rep.m1Star * rep.uP2 i + rep.m2Star * rep.uP1 i)
+    | 1, 3 => -(rep.m1Star * rep.uP0 i)
+    | 2, 2 => -(rep.m2Star * rep.uP2 i)
+    | 2, 3 => -(rep.m2Star * rep.uP0 i)
+    | _, _ => 0
+
+/-- `h_dlog`-free part `A(x, (b, rIss))` of the full blind-issuance AGM forgery polynomial. -/
+def fullBlindPolyA {Q : Nat} (rep : FullBlindIssueAgmRep q Q) : AffineQuadPoly q 4 (Q + Q) where
+  base := forgeryPolyBase rep.toCore
+  coeffY j :=
+    if h : j.val < Q then fullBlindPolyBiA rep ⟨j.val, h⟩
+    else fullBlindPolyRIss rep ⟨j.val - Q, by omega⟩
+
+/-- `h_dlog`-linear part `B(x, b)` of the full blind-issuance AGM forgery polynomial. -/
+def fullBlindPolyB {Q : Nat} (rep : FullBlindIssueAgmRep q Q) : AffineQuadPoly q 4 Q where
+  base := forgeryPolyH rep.toCore
+  coeffY i := fullBlindPolyBiH rep i
+
+/-- Group element `U*` reconstructed from full `BlindIssueResponse` AGM basis. -/
+def evalFullBlindAgmU {G : Type} [PrimeGroup G q] {Q : Nat} (rep : FullBlindIssueAgmRep q Q)
+    (sk : Kvac.IssuerSecretKey q) (hDlog : Scalar q) (b rIss : Fin Q → Scalar q) : G :=
+  let hPt : G := smul hDlog gen
+  let pp := Kvac.derivePublicParams ⟨hPt, hPt⟩ sk
+  let e1Pt (i : Fin Q) : G :=
+    smul (rIss i + (sk.x1 * (rep.queries i).r1 + sk.x2 * (rep.queries i).r2) * b i) gen
+  let p0Pt (i : Fin Q) : G := smul (b i) pp.cX0
+  let p1Pt (i : Fin Q) : G := smul (b i) pp.x1Pub
+  let p2Pt (i : Fin Q) : G := smul (b i) pp.x2Pub
+  add (add (evalAgmU rep.toCore sk hDlog b) (finPtSum (fun i => smul (rep.uE1 i) (e1Pt i))))
+      (finPtSum (fun i =>
+        add (smul (rep.uP0 i) (p0Pt i))
+            (add (smul (rep.uP1 i) (p1Pt i)) (smul (rep.uP2 i) (p2Pt i)))))
+
+/-- Group element `V*` reconstructed from full `BlindIssueResponse` AGM basis. -/
+def evalFullBlindAgmV {G : Type} [PrimeGroup G q] {Q : Nat} (rep : FullBlindIssueAgmRep q Q)
+    (sk : Kvac.IssuerSecretKey q) (hDlog : Scalar q) (b rIss : Fin Q → Scalar q) : G :=
+  let hPt : G := smul hDlog gen
+  let pp := Kvac.derivePublicParams ⟨hPt, hPt⟩ sk
+  let e1Pt (i : Fin Q) : G :=
+    smul (rIss i + (sk.x1 * (rep.queries i).r1 + sk.x2 * (rep.queries i).r2) * b i) gen
+  let p0Pt (i : Fin Q) : G := smul (b i) pp.cX0
+  let p1Pt (i : Fin Q) : G := smul (b i) pp.x1Pub
+  let p2Pt (i : Fin Q) : G := smul (b i) pp.x2Pub
+  add (add (evalAgmV rep.toCore sk hDlog b) (finPtSum (fun i => smul (rep.vE1 i) (e1Pt i))))
+      (finPtSum (fun i =>
+        add (smul (rep.vP0 i) (p0Pt i))
+            (add (smul (rep.vP1 i) (p1Pt i)) (smul (rep.vP2 i) (p2Pt i)))))
+
+/-- Exact root count of `A(x, (b, rIss)) + B(x, b) * h_dlog = 0` over `(Scalar q)^{5 + 2Q}`. -/
+def countFullBlindRoots (q Q : Nat) [PrimeOrder q]
+    (A : AffineQuadPoly q 4 (Q + Q)) (B : AffineQuadPoly q 4 Q) : Nat :=
+  sumTuples q 4 (fun x =>
+    sumTuples q Q (fun b =>
+      sumTuples q Q (fun rIss =>
+        countScalars q (fun hDlog =>
+          decide (A.eval x (appendVec b rIss) + B.eval x b * hDlog = 0)))))
+
+private theorem fullBlindPolyBiA_eval {Q : Nat} (rep : FullBlindIssueAgmRep q Q) (i : Fin Q)
+    (x0 x1 x2 x0b : Scalar q) :
+    let S := x0 + x1 * rep.m1Star + x2 * rep.m2Star
+    let vLin := rep.vU i + (rep.vV i + rep.vP0 i) * x0 +
+                (rep.vV i * (rep.queries i).m1 + rep.vE1 i * (rep.queries i).r1) * x1 +
+                (rep.vV i * (rep.queries i).m2 + rep.vE1 i * (rep.queries i).r2) * x2
+    let uLin := rep.uU i + (rep.uV i + rep.uP0 i) * x0 +
+                (rep.uV i * (rep.queries i).m1 + rep.uE1 i * (rep.queries i).r1) * x1 +
+                (rep.uV i * (rep.queries i).m2 + rep.uE1 i * (rep.queries i).r2) * x2
+    (fullBlindPolyBiA rep i).eval (packKey x0 x1 x2 x0b) = vLin - S * uLin := by
+  haveI : Std.Associative (α := Scalar q) (· + ·) := ⟨Scalar.add_assoc⟩
+  haveI : Std.Commutative (α := Scalar q) (· + ·) := ⟨Scalar.add_comm⟩
+  haveI : Std.Associative (α := Scalar q) (· * ·) := ⟨Scalar.mul_assoc⟩
+  haveI : Std.Commutative (α := Scalar q) (· * ·) := ⟨Scalar.mul_comm⟩
+  dsimp only
+  rw [eval_quad4_explicit]
+  dsimp only [fullBlindPolyBiA]
+  generalize rep.uV i + rep.uP0 i = c0
+  generalize rep.uV i * (rep.queries i).m1 + rep.uE1 i * (rep.queries i).r1 = c1
+  generalize rep.uV i * (rep.queries i).m2 + rep.uE1 i * (rep.queries i).r2 = c2
+  generalize rep.vV i + rep.vP0 i = d0
+  generalize rep.vV i * (rep.queries i).m1 + rep.vE1 i * (rep.queries i).r1 = d1
+  generalize rep.vV i * (rep.queries i).m2 + rep.vE1 i * (rep.queries i).r2 = d2
+  simp only [Scalar.sub_eq_add_neg, Scalar.zero_mul, Scalar.zero_add, Scalar.add_zero,
+             Scalar.neg_mul, Scalar.left_distrib, Scalar.right_distrib,
+             Scalar.neg_add]
+  have hNorm : ∀ (a b c : Scalar q), a * (b * c) = (a * b) * c := fun a b c => (Scalar.mul_assoc a b c).symm
+  simp only [hNorm]
+  ac_rfl
+
+private theorem fullBlindPolyRIss_eval {Q : Nat} (rep : FullBlindIssueAgmRep q Q) (i : Fin Q)
+    (x0 x1 x2 x0b : Scalar q) :
+    let S := x0 + x1 * rep.m1Star + x2 * rep.m2Star
+    (fullBlindPolyRIss rep i).eval (packKey x0 x1 x2 x0b) = rep.vE1 i - S * rep.uE1 i := by
+  haveI : Std.Associative (α := Scalar q) (· + ·) := ⟨Scalar.add_assoc⟩
+  haveI : Std.Commutative (α := Scalar q) (· + ·) := ⟨Scalar.add_comm⟩
+  haveI : Std.Associative (α := Scalar q) (· * ·) := ⟨Scalar.mul_assoc⟩
+  haveI : Std.Commutative (α := Scalar q) (· * ·) := ⟨Scalar.mul_comm⟩
+  dsimp only
+  rw [eval_quad4_explicit]
+  dsimp only [fullBlindPolyRIss]
+  simp only [Scalar.sub_eq_add_neg, Scalar.zero_mul, Scalar.zero_add, Scalar.add_zero,
+             Scalar.neg_mul, Scalar.right_distrib, Scalar.neg_add]
+  have h1 : -(x1 * rep.m1Star * rep.uE1 i) = -(rep.m1Star * rep.uE1 i * x1) := by congr 1; ac_rfl
+  have h2 : -(x2 * rep.m2Star * rep.uE1 i) = -(rep.m2Star * rep.uE1 i * x2) := by congr 1; ac_rfl
+  have h3 : -(x0 * rep.uE1 i) = -(rep.uE1 i * x0) := by congr 1; ac_rfl
+  rw [h1, h2, h3]
+  ac_rfl
+
+private theorem fullBlindPolyBiH_eval {Q : Nat} (rep : FullBlindIssueAgmRep q Q) (i : Fin Q)
+    (x0 x1 x2 x0b : Scalar q) :
+    let S := x0 + x1 * rep.m1Star + x2 * rep.m2Star
+    (fullBlindPolyBiH rep i).eval (packKey x0 x1 x2 x0b) =
+    (rep.vP0 i * x0b + rep.vP1 i * x1 + rep.vP2 i * x2) -
+    S * (rep.uP0 i * x0b + rep.uP1 i * x1 + rep.uP2 i * x2) := by
+  haveI : Std.Associative (α := Scalar q) (· + ·) := ⟨Scalar.add_assoc⟩
+  haveI : Std.Commutative (α := Scalar q) (· + ·) := ⟨Scalar.add_comm⟩
+  haveI : Std.Associative (α := Scalar q) (· * ·) := ⟨Scalar.mul_assoc⟩
+  haveI : Std.Commutative (α := Scalar q) (· * ·) := ⟨Scalar.mul_comm⟩
+  dsimp only
+  rw [eval_quad4_explicit]
+  dsimp only [fullBlindPolyBiH]
+  simp only [Scalar.sub_eq_add_neg, Scalar.zero_mul, Scalar.zero_add, Scalar.add_zero,
+             Scalar.neg_mul, Scalar.right_distrib, Scalar.left_distrib, Scalar.neg_add]
+  have h1 : -(rep.uP1 i * x1 * x0) = -(x0 * (rep.uP1 i * x1)) := by congr 1; ac_rfl
+  have h2 : -(rep.uP2 i * x2 * x0) = -(x0 * (rep.uP2 i * x2)) := by congr 1; ac_rfl
+  have h3 : -(rep.uP0 i * x0b * x0) = -(x0 * (rep.uP0 i * x0b)) := by congr 1; ac_rfl
+  have h4 : -(rep.m1Star * rep.uP1 i * (x1 * x1)) = -(x1 * rep.m1Star * (rep.uP1 i * x1)) := by congr 1; ac_rfl
+  have h5 : -(rep.m1Star * rep.uP2 i * x2 * x1) = -(x1 * rep.m1Star * (rep.uP2 i * x2)) := by congr 1; ac_rfl
+  have h6 : -(rep.m2Star * rep.uP1 i * x2 * x1) = -(x2 * rep.m2Star * (rep.uP1 i * x1)) := by congr 1; ac_rfl
+  have h7 : -(rep.m1Star * rep.uP0 i * x0b * x1) = -(x1 * rep.m1Star * (rep.uP0 i * x0b)) := by congr 1; ac_rfl
+  have h8 : -(rep.m2Star * rep.uP2 i * (x2 * x2)) = -(x2 * rep.m2Star * (rep.uP2 i * x2)) := by congr 1; ac_rfl
+  have h9 : -(rep.m2Star * rep.uP0 i * x0b * x2) = -(x2 * rep.m2Star * (rep.uP0 i * x0b)) := by congr 1; ac_rfl
+  rw [h1, h2, h3, h4, h5, h6, h7, h8, h9]
+  ac_rfl
+
+private theorem finDot_sub_mul {m : Nat} (S : Scalar q) (f g y : Fin m → Scalar q) :
+    finDot (fun i => f i - S * g i) y = finDot f y - S * finDot g y := by
+  induction m with
+  | zero => simp [finDot, Scalar.mul_zero, Scalar.sub_self]
+  | succ m ih =>
+    change (f ⟨0, Nat.zero_lt_succ m⟩ - S * g ⟨0, Nat.zero_lt_succ m⟩) * y ⟨0, Nat.zero_lt_succ m⟩ +
+           finDot (fun i => tailVec f i - S * tailVec g i) (tailVec y) =
+           (f ⟨0, Nat.zero_lt_succ m⟩ * y ⟨0, Nat.zero_lt_succ m⟩ + finDot (tailVec f) (tailVec y)) -
+           S * (g ⟨0, Nat.zero_lt_succ m⟩ * y ⟨0, Nat.zero_lt_succ m⟩ + finDot (tailVec g) (tailVec y))
+    rw [ih (tailVec f) (tailVec g) (tailVec y), Scalar.sub_mul, Scalar.left_distrib,
+        Scalar.mul_assoc S, Scalar.sub_eq_add_neg, Scalar.sub_eq_add_neg,
+        Scalar.sub_eq_add_neg, Scalar.neg_add]
+    exact scalar_add4_swap _ _ _ _
+
+/--
+  **Theorem (Full `BlindIssueResponse` AGM Group-Equation Bridge):**
+  For ANY `FullBlindIssueAgmRep` covering `{G, H, cX0, x1Pub, x2Pub} ∪ {U_i, V_i, E1_i, P0_i, P1_i, P2_i}`,
+  the group-level CMZ14 forgery equation `V* = (x0 + x1*m1* + x2*m2*) * U*` holds in `PrimeGroup G q`
+  **if and only if** the formal polynomial `A(x, (b, rIss)) + B(x, b) * h_dlog = 0` in `Scalar q`.
+-/
+theorem cmz14_full_blind_issue_agm_bridge {G : Type} [PrimeGroup G q] {Q : Nat}
+    (rep : FullBlindIssueAgmRep q Q)
+    (sk : Kvac.IssuerSecretKey q) (hDlog : Scalar q) (b rIss : Fin Q → Scalar q) :
+    let S := sk.x0 + sk.x1 * rep.m1Star + sk.x2 * rep.m2Star
+    evalFullBlindAgmV (G := G) rep sk hDlog b rIss =
+      smul S (evalFullBlindAgmU (G := G) rep sk hDlog b rIss) ↔
+    (fullBlindPolyA rep).eval (packKey sk.x0 sk.x1 sk.x2 sk.x0Blind) (appendVec b rIss) +
+    (fullBlindPolyB rep).eval (packKey sk.x0 sk.x1 sk.x2 sk.x0Blind) b * hDlog = 0 := by
+  haveI : Std.Associative (α := Scalar q) (· + ·) := ⟨Scalar.add_assoc⟩
+  haveI : Std.Commutative (α := Scalar q) (· + ·) := ⟨Scalar.add_comm⟩
+  haveI : Std.Associative (α := Scalar q) (· * ·) := ⟨Scalar.mul_assoc⟩
+  haveI : Std.Commutative (α := Scalar q) (· * ·) := ⟨Scalar.mul_comm⟩
+  dsimp only
+  let S := sk.x0 + sk.x1 * rep.m1Star + sk.x2 * rep.m2Star
+  have hCoreCollapse : ∀ (cG cH cC cX1 cX2 : Scalar q) (cU cV : Fin Q → Scalar q),
+      let hPt : G := smul hDlog gen
+      let pp := Kvac.derivePublicParams ⟨hPt, hPt⟩ sk
+      let macU (i : Fin Q) : G := smul (b i) gen
+      let macV (i : Fin Q) : G :=
+        smul ((sk.x0 + sk.x1 * (rep.queries i).m1 + sk.x2 * (rep.queries i).m2) * b i) gen
+      add (add (add (add (smul cG gen) (smul cH hPt))
+                    (add (smul cC pp.cX0) (add (smul cX1 pp.x1Pub) (smul cX2 pp.x2Pub))))
+               (finPtSum (fun i => smul (cU i) (macU i))))
+          (finPtSum (fun i => smul (cV i) (macV i))) =
+      smul ((cG + cC * sk.x0) +
+            (cH + cC * sk.x0Blind + cX1 * sk.x1 + cX2 * sk.x2) * hDlog +
+            finDot (fun i => cU i + cV i * (sk.x0 + sk.x1 * (rep.queries i).m1 + sk.x2 * (rep.queries i).m2)) b)
+           gen := by
+    intro cG cH cC cX1 cX2 cU cV
+    dsimp only [Kvac.derivePublicParams]
+    simp only [smul_add_point, ← smul_mul]
+    rw [add_assoc (add (add (smul cG gen) (smul (cH * hDlog) gen)) _)]
+    rw [← finPtSum_add]
+    have hSumMac : finPtSum (fun i : Fin Q =>
+          add (smul (cU i * b i) (gen : G))
+              (smul (cV i * ((sk.x0 + sk.x1 * (rep.queries i).m1 + sk.x2 * (rep.queries i).m2) * b i)) gen)) =
+        smul (finDot (fun i => cU i + cV i * (sk.x0 + sk.x1 * (rep.queries i).m1 + sk.x2 * (rep.queries i).m2)) b) gen := by
+      rw [smul_finDot_gen]; congr 1; funext i
+      rw [← smul_add_scalar, Scalar.right_distrib (cU i), ← Scalar.mul_assoc (cV i)]
+    rw [hSumMac]
+    simp only [← smul_add_scalar]
+    congr 1; congr 1
+    simp only [Scalar.right_distrib, Scalar.mul_assoc]
+    let tG := cG; let tH := cH * hDlog; let tC0 := cC * sk.x0
+    let tCb := cC * (sk.x0Blind * hDlog); let tX1 := cX1 * (sk.x1 * hDlog); let tX2 := cX2 * (sk.x2 * hDlog)
+    change tG + tH + (tC0 + tCb + (tX1 + tX2)) = tG + tC0 + (tH + tCb + tX1 + tX2)
+    rw [Scalar.add_assoc tC0 tCb (tX1 + tX2),
+        scalar_add4_swap tG tH tC0 (tCb + (tX1 + tX2)),
+        ← Scalar.add_assoc tH tCb (tX1 + tX2), ← Scalar.add_assoc (tH + tCb) tX1 tX2]
+  have hExtraCollapse : ∀ (cG cH cC cX1 cX2 : Scalar q) (cU cV cE1 cP0 cP1 cP2 : Fin Q → Scalar q),
+      let hPt : G := smul hDlog gen
+      let pp := Kvac.derivePublicParams ⟨hPt, hPt⟩ sk
+      let macU (i : Fin Q) : G := smul (b i) gen
+      let macV (i : Fin Q) : G :=
+        smul ((sk.x0 + sk.x1 * (rep.queries i).m1 + sk.x2 * (rep.queries i).m2) * b i) gen
+      let e1Pt (i : Fin Q) : G :=
+        smul (rIss i + (sk.x1 * (rep.queries i).r1 + sk.x2 * (rep.queries i).r2) * b i) gen
+      let p0Pt (i : Fin Q) : G := smul (b i) pp.cX0
+      let p1Pt (i : Fin Q) : G := smul (b i) pp.x1Pub
+      let p2Pt (i : Fin Q) : G := smul (b i) pp.x2Pub
+      add (add (add (add (add (smul cG gen) (smul cH hPt))
+                         (add (smul cC pp.cX0) (add (smul cX1 pp.x1Pub) (smul cX2 pp.x2Pub))))
+                    (finPtSum (fun i => smul (cU i) (macU i))))
+               (finPtSum (fun i => smul (cV i) (macV i))))
+          (finPtSum (fun i => smul (cE1 i) (e1Pt i))) =
+      smul ((cG + cC * sk.x0) +
+            (cH + cC * sk.x0Blind + cX1 * sk.x1 + cX2 * sk.x2) * hDlog +
+            finDot (fun i => cU i + cV i * (sk.x0 + sk.x1 * (rep.queries i).m1 + sk.x2 * (rep.queries i).m2) +
+                             cE1 i * (sk.x1 * (rep.queries i).r1 + sk.x2 * (rep.queries i).r2)) b +
+            finDot cE1 rIss) gen := by
+    intro cG cH cC cX1 cX2 cU cV cE1 _ _ _
+    dsimp only
+    rw [hCoreCollapse cG cH cC cX1 cX2 cU cV]
+    have hE1Sum : finPtSum (fun i : Fin Q =>
+          smul (cE1 i) (smul (rIss i + (sk.x1 * (rep.queries i).r1 + sk.x2 * (rep.queries i).r2) * b i) (gen : G))) =
+        smul (finDot (fun i => cE1 i * (sk.x1 * (rep.queries i).r1 + sk.x2 * (rep.queries i).r2)) b +
+              finDot cE1 rIss) gen := by
+      rw [smul_add_scalar, smul_finDot_gen, smul_finDot_gen, ← finPtSum_add]
+      congr 1; funext i
+      rw [← smul_mul, ← smul_add_scalar, Scalar.left_distrib (cE1 i), Scalar.mul_assoc (cE1 i), Scalar.add_comm]
+    rw [hE1Sum, ← smul_add_scalar]
+    congr 1
+    have hDotAdd : ∀ {m : Nat} (f g y : Fin m → Scalar q),
+        finDot f y + finDot g y = finDot (fun i => f i + g i) y := by
+      intro m
+      induction m with
+      | zero => intro _ _ _; exact Scalar.zero_add 0
+      | succ m ih =>
+        intro f g y
+        change (f ⟨0, _⟩ * y ⟨0, _⟩ + finDot (tailVec f) (tailVec y)) +
+               (g ⟨0, _⟩ * y ⟨0, _⟩ + finDot (tailVec g) (tailVec y)) =
+               (f ⟨0, _⟩ + g ⟨0, _⟩) * y ⟨0, _⟩ +
+               finDot (fun i => tailVec f i + tailVec g i) (tailVec y)
+        rw [Scalar.right_distrib, ← ih (tailVec f) (tailVec g) (tailVec y)]
+        exact scalar_add4_swap _ _ _ _
+    rw [Scalar.add_assoc, ← Scalar.add_assoc (finDot _ b), hDotAdd, ← Scalar.add_assoc]
+  have hPCollapse : ∀ (cP0 cP1 cP2 : Fin Q → Scalar q),
+      let hPt : G := smul hDlog gen
+      let pp := Kvac.derivePublicParams ⟨hPt, hPt⟩ sk
+      finPtSum (fun i : Fin Q =>
+        add (smul (cP0 i) (smul (b i) pp.cX0))
+            (add (smul (cP1 i) (smul (b i) pp.x1Pub)) (smul (cP2 i) (smul (b i) pp.x2Pub)))) =
+      smul (finDot (fun i => cP0 i * sk.x0) b +
+            finDot (fun i => cP0 i * sk.x0Blind + cP1 i * sk.x1 + cP2 i * sk.x2) b * hDlog) gen := by
+    intro cP0 cP1 cP2
+    haveI : Std.Associative (α := Scalar q) (· + ·) := ⟨Scalar.add_assoc⟩
+    haveI : Std.Commutative (α := Scalar q) (· + ·) := ⟨Scalar.add_comm⟩
+    haveI : Std.Associative (α := Scalar q) (· * ·) := ⟨Scalar.mul_assoc⟩
+    haveI : Std.Commutative (α := Scalar q) (· * ·) := ⟨Scalar.mul_comm⟩
+    dsimp only [Kvac.derivePublicParams]
+    have hDist : smul (finDot (fun i => cP0 i * sk.x0Blind + cP1 i * sk.x1 + cP2 i * sk.x2) b * hDlog) (gen : G) =
+        finPtSum (fun i => smul ((cP0 i * sk.x0Blind + cP1 i * sk.x1 + cP2 i * sk.x2) * hDlog * b i) gen) := by
+      have hMulDot : ∀ {m : Nat} (f y : Fin m → Scalar q),
+          finDot f y * hDlog = finDot (fun i => f i * hDlog) y := by
+        intro m
+        induction m with
+        | zero => intro _ _; exact Scalar.zero_mul hDlog
+        | succ m ih =>
+          intro f y
+          change (f ⟨0, _⟩ * y ⟨0, _⟩ + finDot (tailVec f) (tailVec y)) * hDlog =
+                 f ⟨0, _⟩ * hDlog * y ⟨0, _⟩ + finDot (fun i => tailVec f i * hDlog) (tailVec y)
+          rw [Scalar.right_distrib, ih, Scalar.mul_assoc (f ⟨0, _⟩), Scalar.mul_comm (y ⟨0, _⟩) hDlog,
+              ← Scalar.mul_assoc (f ⟨0, _⟩)]
+      rw [hMulDot, smul_finDot_gen]
+    rw [smul_add_scalar _ _ (gen : G), smul_finDot_gen, hDist, ← finPtSum_add]
+    congr 1; funext i
+    simp only [← smul_mul, ← smul_add_scalar]
+    congr 1
+    simp only [Scalar.left_distrib, Scalar.right_distrib]
+    ac_rfl
+  have hU : evalFullBlindAgmU rep sk hDlog b rIss =
+      smul ((rep.uG + rep.uC * sk.x0) +
+            (rep.uH + rep.uC * sk.x0Blind + rep.uX1 * sk.x1 + rep.uX2 * sk.x2) * hDlog +
+            finDot (fun i => rep.uU i + (rep.uV i + rep.uP0 i) * sk.x0 +
+                             (rep.uV i * (rep.queries i).m1 + rep.uE1 i * (rep.queries i).r1) * sk.x1 +
+                             (rep.uV i * (rep.queries i).m2 + rep.uE1 i * (rep.queries i).r2) * sk.x2) b +
+            finDot rep.uE1 rIss +
+            finDot (fun i => rep.uP0 i * sk.x0Blind + rep.uP1 i * sk.x1 + rep.uP2 i * sk.x2) b * hDlog) (gen : G) := by
+    unfold evalFullBlindAgmU evalAgmU
+    dsimp only [FullBlindIssueAgmRep.toCore]
+    rw [hExtraCollapse rep.uG rep.uH rep.uC rep.uX1 rep.uX2 rep.uU rep.uV rep.uE1 rep.uP0 rep.uP1 rep.uP2,
+        hPCollapse rep.uP0 rep.uP1 rep.uP2, ← smul_add_scalar]
+    congr 1
+    have hDotAdd : ∀ {m : Nat} (f g y : Fin m → Scalar q),
+        finDot f y + finDot g y = finDot (fun i => f i + g i) y := by
+      intro m
+      induction m with
+      | zero => intro _ _ _; exact Scalar.zero_add 0
+      | succ m ih =>
+        intro f g y
+        change (f ⟨0, _⟩ * y ⟨0, _⟩ + finDot (tailVec f) (tailVec y)) +
+               (g ⟨0, _⟩ * y ⟨0, _⟩ + finDot (tailVec g) (tailVec y)) =
+               (f ⟨0, _⟩ + g ⟨0, _⟩) * y ⟨0, _⟩ +
+               finDot (fun i => tailVec f i + tailVec g i) (tailVec y)
+        rw [Scalar.right_distrib, ← ih (tailVec f) (tailVec g) (tailVec y)]
+        exact scalar_add4_swap _ _ _ _
+    have hFnEq : (fun i => (rep.uU i + rep.uV i * (sk.x0 + sk.x1 * (rep.queries i).m1 + sk.x2 * (rep.queries i).m2) +
+                            rep.uE1 i * (sk.x1 * (rep.queries i).r1 + sk.x2 * (rep.queries i).r2)) +
+                           rep.uP0 i * sk.x0) =
+                 (fun i => rep.uU i + (rep.uV i + rep.uP0 i) * sk.x0 +
+                           (rep.uV i * (rep.queries i).m1 + rep.uE1 i * (rep.queries i).r1) * sk.x1 +
+                           (rep.uV i * (rep.queries i).m2 + rep.uE1 i * (rep.queries i).r2) * sk.x2) := by
+      funext i
+      simp only [Scalar.left_distrib, Scalar.right_distrib]
+      have h1 : rep.uV i * (sk.x1 * (rep.queries i).m1) = rep.uV i * (rep.queries i).m1 * sk.x1 := by ac_rfl
+      have h2 : rep.uV i * (sk.x2 * (rep.queries i).m2) = rep.uV i * (rep.queries i).m2 * sk.x2 := by ac_rfl
+      have h3 : rep.uE1 i * (sk.x1 * (rep.queries i).r1) = rep.uE1 i * (rep.queries i).r1 * sk.x1 := by ac_rfl
+      have h4 : rep.uE1 i * (sk.x2 * (rep.queries i).r2) = rep.uE1 i * (rep.queries i).r2 * sk.x2 := by ac_rfl
+      rw [h1, h2, h3, h4]
+      ac_rfl
+    rw [← hFnEq, ← hDotAdd (fun i => rep.uU i + rep.uV i * (sk.x0 + sk.x1 * (rep.queries i).m1 + sk.x2 * (rep.queries i).m2) +
+                                     rep.uE1 i * (sk.x1 * (rep.queries i).r1 + sk.x2 * (rep.queries i).r2))
+                            (fun i => rep.uP0 i * sk.x0) b]
+    ac_rfl
+  have hV : evalFullBlindAgmV rep sk hDlog b rIss =
+      smul ((rep.vG + rep.vC * sk.x0) +
+            (rep.vH + rep.vC * sk.x0Blind + rep.vX1 * sk.x1 + rep.vX2 * sk.x2) * hDlog +
+            finDot (fun i => rep.vU i + (rep.vV i + rep.vP0 i) * sk.x0 +
+                             (rep.vV i * (rep.queries i).m1 + rep.vE1 i * (rep.queries i).r1) * sk.x1 +
+                             (rep.vV i * (rep.queries i).m2 + rep.vE1 i * (rep.queries i).r2) * sk.x2) b +
+            finDot rep.vE1 rIss +
+            finDot (fun i => rep.vP0 i * sk.x0Blind + rep.vP1 i * sk.x1 + rep.vP2 i * sk.x2) b * hDlog) (gen : G) := by
+    unfold evalFullBlindAgmV evalAgmV
+    dsimp only [FullBlindIssueAgmRep.toCore]
+    rw [hExtraCollapse rep.vG rep.vH rep.vC rep.vX1 rep.vX2 rep.vU rep.vV rep.vE1 rep.vP0 rep.vP1 rep.vP2,
+        hPCollapse rep.vP0 rep.vP1 rep.vP2, ← smul_add_scalar]
+    congr 1
+    have hDotAdd : ∀ {m : Nat} (f g y : Fin m → Scalar q),
+        finDot f y + finDot g y = finDot (fun i => f i + g i) y := by
+      intro m
+      induction m with
+      | zero => intro _ _ _; exact Scalar.zero_add 0
+      | succ m ih =>
+        intro f g y
+        change (f ⟨0, _⟩ * y ⟨0, _⟩ + finDot (tailVec f) (tailVec y)) +
+               (g ⟨0, _⟩ * y ⟨0, _⟩ + finDot (tailVec g) (tailVec y)) =
+               (f ⟨0, _⟩ + g ⟨0, _⟩) * y ⟨0, _⟩ +
+               finDot (fun i => tailVec f i + tailVec g i) (tailVec y)
+        rw [Scalar.right_distrib, ← ih (tailVec f) (tailVec g) (tailVec y)]
+        exact scalar_add4_swap _ _ _ _
+    have hFnEq : (fun i => (rep.vU i + rep.vV i * (sk.x0 + sk.x1 * (rep.queries i).m1 + sk.x2 * (rep.queries i).m2) +
+                            rep.vE1 i * (sk.x1 * (rep.queries i).r1 + sk.x2 * (rep.queries i).r2)) +
+                           rep.vP0 i * sk.x0) =
+                 (fun i => rep.vU i + (rep.vV i + rep.vP0 i) * sk.x0 +
+                           (rep.vV i * (rep.queries i).m1 + rep.vE1 i * (rep.queries i).r1) * sk.x1 +
+                           (rep.vV i * (rep.queries i).m2 + rep.vE1 i * (rep.queries i).r2) * sk.x2) := by
+      funext i
+      simp only [Scalar.left_distrib, Scalar.right_distrib]
+      have h1 : rep.vV i * (sk.x1 * (rep.queries i).m1) = rep.vV i * (rep.queries i).m1 * sk.x1 := by ac_rfl
+      have h2 : rep.vV i * (sk.x2 * (rep.queries i).m2) = rep.vV i * (rep.queries i).m2 * sk.x2 := by ac_rfl
+      have h3 : rep.vE1 i * (sk.x1 * (rep.queries i).r1) = rep.vE1 i * (rep.queries i).r1 * sk.x1 := by ac_rfl
+      have h4 : rep.vE1 i * (sk.x2 * (rep.queries i).r2) = rep.vE1 i * (rep.queries i).r2 * sk.x2 := by ac_rfl
+      rw [h1, h2, h3, h4]
+      ac_rfl
+    rw [← hFnEq, ← hDotAdd (fun i => rep.vU i + rep.vV i * (sk.x0 + sk.x1 * (rep.queries i).m1 + sk.x2 * (rep.queries i).m2) +
+                                     rep.vE1 i * (sk.x1 * (rep.queries i).r1 + sk.x2 * (rep.queries i).r2))
+                            (fun i => rep.vP0 i * sk.x0) b]
+    ac_rfl
+  rw [hU, hV, ← smul_mul]
+  let uLinB (i : Fin Q) := rep.uU i + (rep.uV i + rep.uP0 i) * sk.x0 +
+                           (rep.uV i * (rep.queries i).m1 + rep.uE1 i * (rep.queries i).r1) * sk.x1 +
+                           (rep.uV i * (rep.queries i).m2 + rep.uE1 i * (rep.queries i).r2) * sk.x2
+  let vLinB (i : Fin Q) := rep.vU i + (rep.vV i + rep.vP0 i) * sk.x0 +
+                           (rep.vV i * (rep.queries i).m1 + rep.vE1 i * (rep.queries i).r1) * sk.x1 +
+                           (rep.vV i * (rep.queries i).m2 + rep.vE1 i * (rep.queries i).r2) * sk.x2
+  let uPB (i : Fin Q) := rep.uP0 i * sk.x0Blind + rep.uP1 i * sk.x1 + rep.uP2 i * sk.x2
+  let vPB (i : Fin Q) := rep.vP0 i * sk.x0Blind + rep.vP1 i * sk.x1 + rep.vP2 i * sk.x2
+  have hPolyEq :
+      (fullBlindPolyA rep).eval (packKey sk.x0 sk.x1 sk.x2 sk.x0Blind) (appendVec b rIss) +
+      (fullBlindPolyB rep).eval (packKey sk.x0 sk.x1 sk.x2 sk.x0Blind) b * hDlog =
+      ((rep.vG + rep.vC * sk.x0) +
+       (rep.vH + rep.vC * sk.x0Blind + rep.vX1 * sk.x1 + rep.vX2 * sk.x2) * hDlog +
+       finDot vLinB b + finDot rep.vE1 rIss + finDot vPB b * hDlog) -
+      S * ((rep.uG + rep.uC * sk.x0) +
+           (rep.uH + rep.uC * sk.x0Blind + rep.uX1 * sk.x1 + rep.uX2 * sk.x2) * hDlog +
+           finDot uLinB b + finDot rep.uE1 rIss + finDot uPB b * hDlog) := by
+    change (forgeryPolyBase rep.toCore).eval (packKey sk.x0 sk.x1 sk.x2 sk.x0Blind) +
+           finDot (fun j : Fin (Q + Q) =>
+             ((fullBlindPolyA rep).coeffY j).eval (packKey sk.x0 sk.x1 sk.x2 sk.x0Blind)) (appendVec b rIss) +
+           ((forgeryPolyH rep.toCore).eval (packKey sk.x0 sk.x1 sk.x2 sk.x0Blind) +
+            finDot (fun i : Fin Q => (fullBlindPolyBiH rep i).eval (packKey sk.x0 sk.x1 sk.x2 sk.x0Blind)) b) * hDlog = _
+    have hCoeffA : (fun j : Fin (Q + Q) =>
+          ((fullBlindPolyA rep).coeffY j).eval (packKey sk.x0 sk.x1 sk.x2 sk.x0Blind)) =
+        appendVec (fun i => vLinB i - S * uLinB i) (fun i => rep.vE1 i - S * rep.uE1 i) := by
+      funext j
+      dsimp only [fullBlindPolyA, appendVec]
+      by_cases h : j.val < Q
+      · simp only [h, ↓reduceDIte]
+        exact fullBlindPolyBiA_eval rep ⟨j.val, h⟩ sk.x0 sk.x1 sk.x2 sk.x0Blind
+      · simp only [h, ↓reduceDIte]
+        exact fullBlindPolyRIss_eval rep ⟨j.val - Q, by omega⟩ sk.x0 sk.x1 sk.x2 sk.x0Blind
+    have hCoeffB : (fun i : Fin Q => (fullBlindPolyBiH rep i).eval (packKey sk.x0 sk.x1 sk.x2 sk.x0Blind)) =
+        (fun i => vPB i - S * uPB i) := by
+      funext i; exact fullBlindPolyBiH_eval rep i sk.x0 sk.x1 sk.x2 sk.x0Blind
+    rw [hCoeffA, hCoeffB, finDot_appendVec, finDot_sub_mul, finDot_sub_mul, finDot_sub_mul,
+        forgeryPolyBase_eval, forgeryPolyH_eval]
+    dsimp only [FullBlindIssueAgmRep.toCore]
+    let a1 := rep.vG + rep.vC * sk.x0
+    let a2 := rep.vH + rep.vC * sk.x0Blind + rep.vX1 * sk.x1 + rep.vX2 * sk.x2
+    let a3 := finDot vLinB b
+    let a4 := finDot rep.vE1 rIss
+    let a5 := finDot vPB b
+    let b1 := rep.uG + rep.uC * sk.x0
+    let b2 := rep.uH + rep.uC * sk.x0Blind + rep.uX1 * sk.x1 + rep.uX2 * sk.x2
+    let b3 := finDot uLinB b
+    let b4 := finDot rep.uE1 rIss
+    let b5 := finDot uPB b
+    change (a1 - S * b1) + ((a3 - S * b3) + (a4 - S * b4)) + ((a2 - S * b2) + (a5 - S * b5)) * hDlog =
+           (a1 + a2 * hDlog + a3 + a4 + a5 * hDlog) - S * (b1 + b2 * hDlog + b3 + b4 + b5 * hDlog)
+    have hDist5 : ∀ x y z w v : Scalar q,
+        S * (x + y + z + w + v) = S * x + S * y + S * z + S * w + S * v := by
+      intro x y z w v; simp only [Scalar.left_distrib]
+    rw [hDist5, Scalar.right_distrib (a2 - S * b2) (a5 - S * b5) hDlog,
+        Scalar.sub_mul a2 (S * b2) hDlog, Scalar.sub_mul a5 (S * b5) hDlog,
+        Scalar.mul_assoc S b2 hDlog, Scalar.mul_assoc S b5 hDlog]
+    simp only [Scalar.sub_eq_add_neg, Scalar.neg_add]
+    ac_rfl
+  constructor
+  · intro hPtEq
+    have hScEq := gen_inj _ _ hPtEq
+    rw [hPolyEq, hScEq, Scalar.sub_self]
+  · intro hPoly0
+    rw [hPolyEq] at hPoly0
+    have hScEq := Scalar.sub_eq_zero hPoly0
+    rw [hScEq]
+
+/--
+  **Theorem (Full `BlindIssueResponse` AGM Forgery Polynomial Non-Vanishing):**
+  Whenever the adversary outputs a nontrivial `U*` (`rep.uNonZero`) over the full
+  `BlindIssueResponse` basis `{G, H, cX0, x1Pub, x2Pub} ∪ {U_i, V_i, E1_i, P0_i, P1_i, P2_i}`
+  and strictly fresh attributes `(m1*, m2*)` (`rep.isFresh`), `(fullBlindPolyA rep, fullBlindPolyB rep)`
+  is **NOT identically zero**.
+-/
+theorem cmz14_full_blind_issue_forgery_poly_nonzero {Q : Nat} (rep : FullBlindIssueAgmRep q Q)
+    (hUNZ : rep.uNonZero) (hFresh : rep.isFresh) :
+    ¬ ((fullBlindPolyA rep).isZero ∧ (fullBlindPolyB rep).isZero) := by
+  intro ⟨hAZ, hBZ⟩
+  have hBaseZ : (forgeryPolyBase rep.toCore).isZero := hAZ.1
+  have hHZ : (forgeryPolyH rep.toCore).isZero := hBZ.1
+  have hBiHZ : ∀ i : Fin Q, (fullBlindPolyBiH rep i).isZero := hBZ.2
+  have hBiAZ : ∀ i : Fin Q, (fullBlindPolyBiA rep i).isZero := fun i => by
+    have h := hAZ.2 ⟨i.val, by omega⟩
+    dsimp [fullBlindPolyA] at h
+    simpa [i.isLt] using h
+  have hRIssZ : ∀ i : Fin Q, (fullBlindPolyRIss rep i).isZero := fun i => by
+    have h := hAZ.2 ⟨Q + i.val, by omega⟩
+    dsimp [fullBlindPolyA] at h
+    have hNot : ¬ (Q + i.val < Q) := by omega
+    have hSub : Q + i.val - Q = i.val := by omega
+    simpa [hNot, hSub] using h
+  -- 1. `rIss_i` slices force `uE1_i = 0` and `vE1_i = 0`.
+  have huE1 : ∀ i : Fin Q, rep.uE1 i = 0 := fun i =>
+    (scalar_neg_eq_zero_iff (rep.uE1 i)).mp ((hRIssZ i).2.1 ⟨0, by omega⟩)
+  have hvE1 : ∀ i : Fin Q, rep.vE1 i = 0 := fun i => (hRIssZ i).1
+  -- 2. `b_i * h_dlog` slices force `uP0_i = uP1_i = uP2_i = 0` and `vP0_i = vP1_i = vP2_i = 0`.
+  have huP0 : ∀ i : Fin Q, rep.uP0 i = 0 := fun i => by
+    have h := (hBiHZ i).2.2 ⟨0, by omega⟩ ⟨3, by omega⟩ (by decide)
+    dsimp [fullBlindPolyBiH] at h
+    exact (scalar_neg_eq_zero_iff (rep.uP0 i)).mp h
+  have huP1 : ∀ i : Fin Q, rep.uP1 i = 0 := fun i => by
+    have h := (hBiHZ i).2.2 ⟨0, by omega⟩ ⟨1, by omega⟩ (by decide)
+    dsimp [fullBlindPolyBiH] at h
+    exact (scalar_neg_eq_zero_iff (rep.uP1 i)).mp h
+  have huP2 : ∀ i : Fin Q, rep.uP2 i = 0 := fun i => by
+    have h := (hBiHZ i).2.2 ⟨0, by omega⟩ ⟨2, by omega⟩ (by decide)
+    dsimp [fullBlindPolyBiH] at h
+    exact (scalar_neg_eq_zero_iff (rep.uP2 i)).mp h
+  have hvP0 : ∀ i : Fin Q, rep.vP0 i = 0 := fun i => (hBiHZ i).2.1 ⟨3, by omega⟩
+  -- 3. Remaining static key/generator coefficients vanish exactly as in `cmz14_forgery_poly_nonzero`.
+  have huC : rep.uC = 0 :=
+    (scalar_neg_eq_zero_iff rep.uC).mp (hBaseZ.2.2 ⟨0, by omega⟩ ⟨0, by omega⟩ (by decide))
+  have huH : rep.uH = 0 := (scalar_neg_eq_zero_iff rep.uH).mp (hHZ.2.1 ⟨0, by omega⟩)
+  have huX1 : rep.uX1 = 0 := by
+    have h := hHZ.2.2 ⟨0, by omega⟩ ⟨1, by omega⟩ (by decide)
+    dsimp [forgeryPolyH, FullBlindIssueAgmRep.toCore] at h
+    exact (scalar_neg_eq_zero_iff rep.uX1).mp h
+  have huX2 : rep.uX2 = 0 := by
+    have h := hHZ.2.2 ⟨0, by omega⟩ ⟨2, by omega⟩ (by decide)
+    dsimp [forgeryPolyH, FullBlindIssueAgmRep.toCore] at h
+    exact (scalar_neg_eq_zero_iff rep.uX2).mp h
+  have hvC : rep.vC = 0 := hHZ.2.1 ⟨3, by omega⟩
+  have huG : rep.uG = 0 := by
+    have h0 : rep.vC - rep.uG = 0 := hBaseZ.2.1 ⟨0, by omega⟩
+    rw [hvC, Scalar.sub_eq_add_neg, Scalar.zero_add] at h0
+    exact (scalar_neg_eq_zero_iff rep.uG).mp h0
+  -- 4. Remaining `b_i` coefficients `uV_i` and `uU_i` vanish by freshness.
+  have huV : ∀ i : Fin Q, rep.uV i = 0 := fun i => by
+    have h := (hBiAZ i).2.2 ⟨0, by omega⟩ ⟨0, by omega⟩ (by decide)
+    dsimp [fullBlindPolyBiA] at h
+    rw [huP0 i, Scalar.add_zero] at h
+    exact (scalar_neg_eq_zero_iff (rep.uV i)).mp h
+  have huU : ∀ i : Fin Q, rep.uU i = 0 := by
+    intro i
+    have hEq0 : (rep.vV i + rep.vP0 i) - rep.uU i = 0 := (hBiAZ i).2.1 ⟨0, by omega⟩
+    rw [hvP0 i, Scalar.add_zero] at hEq0
+    have hvVeq : rep.vV i = rep.uU i := Scalar.sub_eq_zero hEq0
+    have hEq1 : (rep.vV i * (rep.queries i).m1 + rep.vE1 i * (rep.queries i).r1) -
+                rep.m1Star * rep.uU i = 0 := (hBiAZ i).2.1 ⟨1, by omega⟩
+    have hEq2 : (rep.vV i * (rep.queries i).m2 + rep.vE1 i * (rep.queries i).r2) -
+                rep.m2Star * rep.uU i = 0 := (hBiAZ i).2.1 ⟨2, by omega⟩
+    rw [hvE1 i, Scalar.zero_mul, Scalar.add_zero, hvVeq, Scalar.mul_comm rep.m1Star (rep.uU i),
+        ← Scalar.mul_sub] at hEq1
+    rw [hvE1 i, Scalar.zero_mul, Scalar.add_zero, hvVeq, Scalar.mul_comm rep.m2Star (rep.uU i),
+        ← Scalar.mul_sub] at hEq2
+    rcases hFresh i with hNe1 | hNe2
+    · rcases (Scalar.mul_eq_zero_iff (rep.uU i) _).mp hEq1 with h0 | h1
+      · exact h0
+      · exact absurd (Scalar.sub_eq_zero h1).symm hNe1
+    · rcases (Scalar.mul_eq_zero_iff (rep.uU i) _).mp hEq2 with h0 | h1
+      · exact h0
+      · exact absurd (Scalar.sub_eq_zero h1).symm hNe2
+  rcases hUNZ with h | h | h | h | h | ⟨i, h⟩ | ⟨i, h⟩ | ⟨i, h⟩ | ⟨i, h⟩ | ⟨i, h⟩ | ⟨i, h⟩
+  · exact h huG
+  · exact h huH
+  · exact h huC
+  · exact h huX1
+  · exact h huX2
+  · exact h (huU i)
+  · exact h (huV i)
+  · exact h (huE1 i)
+  · exact h (huP0 i)
+  · exact h (huP1 i)
+  · exact h (huP2 i)
+
+private theorem affineQuad_eval_eq_zero_of_isZero {n k : Nat}
+    (P : AffineQuadPoly q n k) (hZ : P.isZero) (x : Fin n → Scalar q) (y : Fin k → Scalar q) :
+    P.eval x y = 0 := by
+  unfold AffineQuadPoly.eval
+  rw [QuadPoly.eval_eq_zero_of_isZero P.base hZ.1 x, Scalar.zero_add]
+  have hDot0 : ∀ {m : Nat} (f g : Fin m → Scalar q), (∀ i, f i = 0) → finDot f g = 0 := by
+    intro m
+    induction m with
+    | zero => intro _ _ _; rfl
+    | succ m ih =>
+      intro f g hf
+      simp only [finDot, hf ⟨0, Nat.zero_lt_succ m⟩, Scalar.zero_mul, Scalar.zero_add]
+      exact ih (tailVec f) (tailVec g) (fun i => hf i.succ)
+  exact hDot0 _ _ (fun j => QuadPoly.eval_eq_zero_of_isZero (P.coeffY j) (hZ.2 j) x)
+
+private theorem countScalars_affine_le_one (a c : Scalar q) (hc : c ≠ 0) :
+    countScalars q (fun h => decide (a + c * h = 0)) ≤ 1 := by
+  have hUniq : ∀ h1 h2 : Scalar q, a + c * h1 = 0 → a + c * h2 = 0 → h1 = h2 := by
+    intro h1 h2 hh1 hh2
+    have hEq : c * h1 = c * h2 := by
+      have hSub : (a + c * h1) - (a + c * h2) = 0 := by rw [hh1, hh2, Scalar.sub_self]
+      have hCancel : (a + c * h1) - (a + c * h2) = c * h1 - c * h2 := by
+        simp only [Scalar.sub_eq_add_neg, Scalar.neg_add]
+        rw [scalar_add4_swap a (c * h1) (-a) (-(c * h2)), Scalar.add_right_neg, Scalar.zero_add]
+      rw [hCancel] at hSub
+      exact Scalar.sub_eq_zero hSub
+    have hMul0 : c * (h1 - h2) = 0 := by rw [Scalar.mul_sub, hEq, Scalar.sub_self]
+    rcases (Scalar.mul_eq_zero_iff c (h1 - h2)).mp hMul0 with hc0 | hd0
+    · exact absurd hc0 hc
+    · exact Scalar.sub_eq_zero hd0
+  unfold countScalars
+  have hCard : ∀ (l : List (Scalar q)),
+      l.Nodup → (l.filter (fun h => decide (a + c * h = 0))).length ≤ 1 := by
+    intro l hnd
+    induction l with
+    | nil => simp
+    | cons x xs ih =>
+      rcases List.nodup_cons.mp hnd with ⟨hNotMem, hndXs⟩
+      simp only [List.filter_cons]
+      by_cases hx : a + c * x = 0
+      · have hNil : xs.filter (fun h => decide (a + c * h = 0)) = [] :=
+          List.filter_eq_nil_iff.mpr (fun y hy hyP => by
+            have hyEq : a + c * y = 0 := of_decide_eq_true hyP
+            exact hNotMem (hUniq x y hx hyEq ▸ hy))
+        simp [hx, hNil]
+      · simp [hx]; exact ih hndXs
+  exact hCard (allScalars q) (allScalars_nodup q)
+
+/--
+  **Theorem (Full `BlindIssueResponse` CMZ14 AGM EUF-CMA Bound `≤ 4 / q`):**
+  Over uniform `(x0, x1, x2, x0_blind, b_0..b_{Q-1}, r_iss_0..r_iss_{Q-1}, h_dlog) ∈ (Scalar q)^{5 + 2Q}`,
+  ANY static non-adaptive AGM adversary with basis `{G, H, cX0, x1Pub, x2Pub} ∪ {U_i, V_i, E1_i, P0_i, P1_i, P2_i}`
+  outputting a nontrivial `U*` on fresh `(m1*, m2*)` succeeds with probability strictly `≤ 4 / q`:
+    - `countFullBlindRoots q Q (fullBlindPolyA rep) (fullBlindPolyB rep) * q ≤ 4 * q ^ (5 + 2 * Q)`
+    - `countFullBlindRoots q Q (fullBlindPolyA rep) (fullBlindPolyB rep) ≤ 4 * q ^ (4 + 2 * Q)`.
+  (The fresh `r_iss_i` ElGamal re-randomization closes the `E_{1,i}` linear-inflation attack!)
+-/
+theorem cmz14_full_blind_issue_agm_euf_cma_bound {Q : Nat} (rep : FullBlindIssueAgmRep q Q)
+    (hUNZ : rep.uNonZero) (hFresh : rep.isFresh) :
+    countFullBlindRoots q Q (fullBlindPolyA rep) (fullBlindPolyB rep) * q ≤
+      4 * q ^ (5 + 2 * Q) ∧
+    countFullBlindRoots q Q (fullBlindPolyA rep) (fullBlindPolyB rep) ≤
+      4 * q ^ (4 + 2 * Q) := by
+  have hNZ := cmz14_full_blind_issue_forgery_poly_nonzero rep hUNZ hFresh
+  have hBound : countFullBlindRoots q Q (fullBlindPolyA rep) (fullBlindPolyB rep) * q ≤
+      4 * q ^ (5 + 2 * Q) := by
+    let A := fullBlindPolyA rep
+    let B := fullBlindPolyB rep
+    by_cases hBZero : B.isZero
+    · -- Case 1: `B` is identically zero, so `A` is nonzero!
+      have hANZ : A.NonZero := fun hAZ => hNZ ⟨hAZ, hBZero⟩
+      have hEq : countFullBlindRoots q Q A B = q * countAffineQuad q 4 (Q + Q) A := by
+        unfold countFullBlindRoots countAffineQuad countTuple
+        have hInner : ∀ x b rIss,
+            countScalars q (fun hDlog => decide (A.eval x (appendVec b rIss) + B.eval x b * hDlog = 0)) =
+            q * (if decide (A.eval x (appendVec b rIss) = 0) then 1 else 0) := by
+          intro x b rIss
+          have hB0 : B.eval x b = 0 := affineQuad_eval_eq_zero_of_isZero B hBZero x b
+          simp only [hB0, Scalar.zero_mul, Scalar.add_zero]
+          by_cases hA0 : A.eval x (appendVec b rIss) = 0
+          · simp only [hA0, decide_true, ↓reduceIte, Nat.mul_one, countScalars]
+            have hFilt : List.filter (fun (_ : Scalar q) => true) (allScalars q) = allScalars q :=
+              List.filter_eq_self.mpr (fun _ _ => rfl)
+            rw [hFilt, allScalars_length]
+          · simp [hA0, countScalars]
+        have hEq1 : (fun x => sumTuples q Q (fun b => sumTuples q Q (fun rIss =>
+              countScalars q (fun hDlog => decide (A.eval x (appendVec b rIss) + B.eval x b * hDlog = 0))))) =
+            (fun x => q * sumTuples q (Q + Q) (fun y => if decide (A.eval x y = 0) then 1 else 0)) := by
+          funext x
+          rw [sumTuples_appendVec Q Q]
+          rw [← sumTuples_scale q Q q]
+          congr 1; funext b
+          rw [← sumTuples_scale q Q q]
+          congr 1; funext rIss
+          exact hInner x b rIss
+        rw [hEq1, sumTuples_scale q 4 q]
+      rw [hEq]
+      have hSZ := schwartz_zippel_affine_quad A hANZ
+      calc q * countAffineQuad q 4 (Q + Q) A * q
+          = q * (countAffineQuad q 4 (Q + Q) A * q) := Nat.mul_assoc _ _ _
+        _ ≤ q * (3 * q ^ (4 + (Q + Q))) := Nat.mul_le_mul_left q hSZ
+        _ = 3 * q ^ (5 + 2 * Q) := by
+            have hExp1 : 4 + (Q + Q) = 4 + 2 * Q := by omega
+            have hExp2 : 5 + 2 * Q = (4 + 2 * Q) + 1 := by omega
+            rw [hExp1, hExp2, Nat.pow_succ]
+            rw [Nat.mul_comm q (3 * q ^ (4 + 2 * Q)), Nat.mul_assoc]
+        _ ≤ 4 * q ^ (5 + 2 * Q) := Nat.mul_le_mul_right _ (by decide)
+    · -- Case 2: `B` is nonzero → `B.eval x b = 0` with prob ≤ 3/q; otherwise `h_dlog` fixes uniquely!
+      have hBNZ : B.NonZero := hBZero
+      have hPerXB : ∀ (x : Fin 4 → Scalar q) (b : Fin Q → Scalar q),
+          sumTuples q Q (fun rIss =>
+            countScalars q (fun hDlog => decide (A.eval x (appendVec b rIss) + B.eval x b * hDlog = 0))) * q ≤
+          q ^ (Q + 1) + q ^ (Q + 1) * (q * (if decide (B.eval x b = 0) then 1 else 0)) := by
+        intro x b
+        by_cases hb : B.eval x b = 0
+        · have hLe : sumTuples q Q (fun rIss =>
+                countScalars q (fun hDlog => decide (A.eval x (appendVec b rIss) + B.eval x b * hDlog = 0))) ≤
+              q * q ^ Q := by
+            have h1 := sumTuples_mono q Q
+              (fun rIss => countScalars q (fun hDlog => decide (A.eval x (appendVec b rIss) + B.eval x b * hDlog = 0)))
+              (fun _ => q) (fun _ => countScalars_le_q q _)
+            rwa [sumTuples_const] at h1
+          have hMul := Nat.mul_le_mul_right q hLe
+          have hPow : q * q ^ Q * q = q ^ (Q + 1) * q := by rw [Nat.pow_succ, Nat.mul_comm q (q ^ Q)]
+          rw [hPow] at hMul
+          simp only [hb] at hMul
+          simp only [hb, decide_true, ↓reduceIte, Nat.mul_one]
+          exact Nat.le_trans hMul (Nat.le_add_left _ _)
+        · simp only [decide_eq_false hb, Bool.false_eq_true, ↓reduceIte, Nat.mul_zero, Nat.add_zero]
+          have hLe : sumTuples q Q (fun rIss =>
+                countScalars q (fun hDlog => decide (A.eval x (appendVec b rIss) + B.eval x b * hDlog = 0))) ≤
+              1 * q ^ Q := by
+            have h1 := sumTuples_mono q Q _ (fun _ => 1)
+              (fun rIss => countScalars_affine_le_one (A.eval x (appendVec b rIss)) (B.eval x b) hb)
+            rwa [sumTuples_const] at h1
+          rw [Nat.one_mul] at hLe
+          have hMul := Nat.mul_le_mul_right q hLe
+          rwa [← Nat.pow_succ] at hMul
+      have hMulIn : countFullBlindRoots q Q A B * q =
+          sumTuples q 4 (fun x => sumTuples q Q (fun b =>
+            sumTuples q Q (fun rIss =>
+              countScalars q (fun hDlog => decide (A.eval x (appendVec b rIss) + B.eval x b * hDlog = 0))) * q)) := by
+        unfold countFullBlindRoots
+        rw [Nat.mul_comm, ← sumTuples_scale]
+        congr 1; funext x
+        rw [← sumTuples_scale]
+        congr 1; funext b
+        exact Nat.mul_comm _ _
+      rw [hMulIn]
+      have hStep := sumTuples_mono q 4 _ _ (fun x => sumTuples_mono q Q _ _ (hPerXB x))
+      simp only [sumTuples_add, sumTuples_const, sumTuples_scale] at hStep
+      have hBCount : sumTuples q 4 (fun x => sumTuples q Q (fun b => if decide (B.eval x b = 0) then 1 else 0)) =
+          countAffineQuad q 4 Q B := rfl
+      rw [hBCount] at hStep
+      have hSZ := schwartz_zippel_affine_quad B hBNZ
+      calc sumTuples q 4 (fun x => sumTuples q Q (fun b =>
+              sumTuples q Q (fun rIss =>
+                countScalars q (fun hDlog => decide (A.eval x (appendVec b rIss) + B.eval x b * hDlog = 0))) * q))
+          ≤ q ^ (Q + 1) * q ^ Q * q ^ 4 + q ^ (Q + 1) * (q * countAffineQuad q 4 Q B) := hStep
+        _ = q ^ (5 + 2 * Q) + q ^ (Q + 1) * (countAffineQuad q 4 Q B * q) := by
+            rw [Nat.mul_comm q (countAffineQuad q 4 Q B)]
+            congr 1
+            rw [← Nat.pow_add, ← Nat.pow_add]
+            congr 1; omega
+        _ ≤ q ^ (5 + 2 * Q) + q ^ (Q + 1) * (3 * q ^ (4 + Q)) :=
+            Nat.add_le_add_left (Nat.mul_le_mul_left _ hSZ) _
+        _ = 4 * q ^ (5 + 2 * Q) := by
+            have hT : q ^ (Q + 1) * (3 * q ^ (4 + Q)) = 3 * q ^ (5 + 2 * Q) := by
+              rw [Nat.mul_comm (q ^ (Q + 1)) (3 * q ^ (4 + Q)), Nat.mul_assoc, ← Nat.pow_add]
+              congr 1; congr 1; omega
+            rw [hT]; omega
+  refine ⟨hBound, ?_⟩
+  have hPow : q ^ (5 + 2 * Q) = q ^ (4 + 2 * Q) * q := by
+    have : 5 + 2 * Q = (4 + 2 * Q) + 1 := by omega
+    rw [this, Nat.pow_succ]
+  rw [hPow, ← Nat.mul_assoc] at hBound
+  exact Nat.le_of_mul_le_mul_right hBound (ValidGroupOrder.pos q)
+
+end FullBlindIssueAgmReduction
+
 end ArkPrivacy.CmzAgm

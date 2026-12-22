@@ -31,10 +31,10 @@ All measurements come from unmocked release builds (`rust-bitcoin 0.32`, `libsec
 | :--- | :--- | :--- |
 | **51-Bit Range Proof (`m=1` / `m=2` / `m=4`)** | **`688 B`** (`2.47 ms`) / **`754 B`** (`4.00 ms`) / **`820 B`** (`6.78 ms`) | `AggregatedBulletproof51` (`m=4` is `3.36×` smaller than `2,752 B`) |
 | **2-to-3 `ValueReissueProof` Range / Verify** | **AggBP51 `820 B` (`11.38 ms`)** vs BP51 `2,064 B` (`11.74 ms`) vs AOS51 `19,737 B` (`31.80 ms`) | Single randomized MSM check; variable-time reference Rust (production `bark` needs CT `k256` / `secp256k1-zkp` FFI) |
-| **Compact 1-in / 1-chg Reissue & Round Frames** | **`1,725 B`** reissue · **`369 B`** `RoundParams/v5` · **`196 B`** `Receipt/v3` (`1,593 B` SHRINCS) · **`395 B`** `HonestIssue/v2` · **`501 B`** Anti-DoS | Pure `secp256k1` + `64 B` BIP-340 signatures (`fee_sats == 0`; `OutputReceipt/v3` commits mandatory `33 B` `ephemeral_pk`) |
+| **Compact 1-in / 1-chg Reissue & Round Frames** | **`1,725 B`** reissue · **`369 B`** `RoundParams/v5` · **`196 B`** `Receipt/v3` (`1,593 B` SHRINCS) · **`427 B`** `HonestIssue/v3` · **`501 B`** Anti-DoS | Pure `secp256k1` + `64 B` BIP-340 signatures (`fee_sats == 0`; `OutputReceipt/v3` commits mandatory `33 B` `ephemeral_pk`; `HonestIssue/v3` includes fresh ElGamal `r_iss` re-randomization) |
 | **3-Leaf `PtlcVtxoPolicy` (`0x0d`)** | **3 leaves (`40 B`, `45 B`, `38 B`), `0` hash opcodes**, `112 B` policy / `103 B` pre-sig / `107 B` claim tx (`fee == 0`, `0 sat` P2A) | Exact 3-regime timelock partition (`Leaf 1` `0 CSV`); Leaf-3 control-block witness + split 3-party keypath adaptor; `libsecp256k1` & BIP-341 sighash verified in Python |
 | **Multi-Node Radix-4 & v29+ Policy Checks** | **10-output depth-2 tree (4 internal nodes)** signed across all nodes, witnesses attached, `vsize <= 1,000 vB` / `tx_round <= 10,000 vB`, `fee == 0` w/ `0 sat` P2A | Automated Rust Bitcoin Core v29+ TRUC/ephemeral-dust policy test + `libsecp256k1` verification (`bitcoind -regtest` `submitpackage` remains a pre-merge integration step) |
-| **Formal & Automated Verification** | **266 pure Lean 4** + **15 VCV-io** audited declarations (`0` `sorry`, `0` `native_decide`, compile-time `AxiomAudit` gate, unconditional `SECP_N` & `P521_N`), **81 Rust tests** (`13` `#![no_std]` core + `28` audit + `10` red-team + **19,500** Lean oracle checks + `--no-default-features` `9/9` lib tests), **17,339 fuzz trials**, **Python 3 cross-verifier** (7 sections + **42** negative checks) | Reproduced in one command via `./scripts/verify_all.sh` |
+| **Formal & Automated Verification** | **272 pure Lean 4** + **15 VCV-io** audited declarations (`0` `sorry`, `0` `native_decide`, compile-time `AxiomAudit` gate, unconditional `SECP_N` & `P521_N`), **83 Rust tests** (`13` `#![no_std]` core + `29` audit + `10` red-team + **19,500** Lean oracle checks + `--no-default-features` `10/10` lib tests), **17,339 fuzz trials**, **Python 3 cross-verifier** (7 sections + **43** negative checks) | Reproduced in one command via `./scripts/verify_all.sh` |
 
 ### 2. Synthetic 500-User Simulator Model & Honest Liveness / DoS Stress
 
@@ -78,10 +78,10 @@ Bark-Shield is structured into three explicit maturity tiers so `bark` maintaine
 | **[spec/BARK-SHIELD-SPEC.md](spec/BARK-SHIELD-SPEC.md)** | Normative protocol specification: 52-tag domain-separation registry (`RoundParams/v5`, `InputAttest/v4`, `OutputReceipt/v3`, `Proposal/v4`, `Stealth/v2`, `FORS/Node/v3`), `BSHW\x01` / `BSPQ\x01` wire formats, `RoundPhase` (`TreeSigned`, `Aborted`) state machine, WAL rules, and security bounds |
 | **[docs/BARK_INTEGRATION.md](docs/BARK_INTEGRATION.md)** | File-and-line 4-PR integration plan for Second's `bark` (`pver 6 -> 9`), Phase-3 protobuf RPCs, radix-4 + P2A budget, SQLite/`IndexedDB`/Postgres migrations, CT `k256` / `secp256k1-zkp` requirement, and operational limits |
 | **[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)** | Full technical architecture: feature-gated crate layout, optional post-quantum research appendix (`NIST P-521`, `WHIR-STARK`, `SHRINCS` with exact QROM/BCIKS20/BHT ceilings), benchmarks, synthetic simulator, and Lean 4 map |
-| **[docs/FORMAL_VERIFICATION.md](docs/FORMAL_VERIFICATION.md)** | Machine-checked Lean 4 verification inventory (**266** pure-Lean audited theorems across 24 modules with compile-time `AxiomAudit` gate + **15** split `lean-vcv/` VCV-io declarations), unconditional `SECP_N` & `P521_N` primality, transcript framing & wide-scalar bias (`66 B` `< 2^{-262}`), `bshield1:` stealth & mod-500 law, 8 Toy non-vacuity checks, active refinement (`19,500` checks), and trust boundaries |
+| **[docs/FORMAL_VERIFICATION.md](docs/FORMAL_VERIFICATION.md)** | Machine-checked Lean 4 verification inventory (**272** pure-Lean audited theorems across 24 modules with compile-time `AxiomAudit` gate + **15** split `lean-vcv/` VCV-io declarations), unconditional `SECP_N` & `P521_N` primality, transcript framing & wide-scalar bias (`66 B` `< 2^{-262}`), `bshield1:` stealth & mod-500 law, 8 Toy non-vacuity checks, active refinement (`19,500` checks), and trust boundaries |
 | **[docs/PROOF_GRAPH.md](docs/PROOF_GRAPH.md)** | CALLA-style semantic Mermaid proof dependency graph across all 28 Lean modules (`lean/` + `lean-vcv/`) with explicit `done` / `part` / `todo` / `hyp` status tracking |
 | **[docs/DIAGRAMS.md](docs/DIAGRAMS.md)** | Mermaid diagram suite (architecture, 2-step Blinded Round sequence, Quarantine FSM, 3-leaf PTLC Taproot tree w/ `0 sat` P2A, rollout pipeline, benchmark charts) |
-| **[JOURNAL.md](JOURNAL.md)** | Chronological engineering, proof & benchmark log: all 266 pure-Lean + 15 VCV-io proved declarations, formal negative results, and verified performance evolution |
+| **[JOURNAL.md](JOURNAL.md)** | Chronological engineering, proof & benchmark log: all 272 pure-Lean + 15 VCV-io proved declarations, formal negative results, and verified performance evolution |
 
 ---
 
@@ -91,11 +91,11 @@ Bark-Shield is structured into three explicit maturity tiers so `bark` maintaine
 bark-shield/
 ├── docs/                          # Core design, architecture, formal verification, proof graph, bark integration plan, diagrams
 ├── spec/                          # Normative specification (BARK-SHIELD-SPEC.md) + test_vectors.json
-├── lean/ArkPrivacyLean/           # Pure Lean 4 (v4.33.1) formal proofs — 266 audited theorems, zero Mathlib, compile-time AxiomAudit + RefinementOracle
+├── lean/ArkPrivacyLean/           # Pure Lean 4 (v4.33.1) formal proofs — 272 audited theorems, zero Mathlib, compile-time AxiomAudit + RefinementOracle
 ├── lean-vcv/BarkShieldVcv/        # Split VCV-io (v4.36.0) adaptive ROM & Vector-Pedersen proofs — 15 audited declarations (srcDir = "../lean")
 ├── rust/ark-shield-verified-core/ # #![no_std] / #![forbid(unsafe_code)] single-source-of-truth core (13 tests, refined by RustRefinement.lean)
 ├── rust/ark-shield-core/          # Feature-gated reference Rust crate (-D warnings, 68 tests incl. 28 audit regressions & 19,500 Lean diff checks)
-├── scripts/                       # verify_vectors.py (pure Python 3 stdlib verifier, 7 sections + 42 negative checks) + verify_all.sh
+├── scripts/                       # verify_vectors.py (pure Python 3 stdlib verifier, 7 sections + 43 negative checks) + verify_all.sh
 └── .github/workflows/             # Reproducible CI pipeline
 ```
 
@@ -108,14 +108,14 @@ bark-shield/
 Or run individual stages directly:
 
 ```bash
-# 1. Pure Lean 4 formal proofs, native oracle & compile-time axiom gate (266 theorems across 24 modules, 0 sorry, 0 native_decide)
+# 1. Pure Lean 4 formal proofs, native oracle & compile-time axiom gate (272 theorems across 24 modules, 0 sorry, 0 native_decide)
 cd lean && lake build && lake build refinement_oracle && lake env lean -DwarningAsError=true ArkPrivacyLean/AxiomCheck.lean
 
 # 2. Standalone #![no_std] verified core + minimal secp256k1-only (--no-default-features) + full Rust release suite
 cd ../rust/ark-shield-verified-core && RUSTFLAGS="-D warnings" cargo test --release
 cd ../ark-shield-core && RUSTFLAGS="-D warnings" cargo test --locked --lib --no-default-features --release && RUSTFLAGS="-D warnings" cargo test --release -- --test-threads=1 --nocapture
 
-# 3. Independent zero-dependency pure-Python 3 cross-verifier on spec/test_vectors.json (42 negative checks)
+# 3. Independent zero-dependency pure-Python 3 cross-verifier on spec/test_vectors.json (43 negative checks)
 python3 ../../scripts/verify_vectors.py ../../spec/test_vectors.json
 
 # 4. (Optional) Split VCV-io adaptive ROM workspace (15 audited declarations; fetch Mathlib oleans once via `lake exe cache get`)
@@ -124,7 +124,7 @@ cd ../../lean-vcv && lake build BarkShieldVcv && lake env lean -DwarningAsError=
 
 ---
 
-## Formally Verified Properties (`266` Pure Lean 4 + `15` VCV-io Audited Declarations)
+## Formally Verified Properties (`272` Pure Lean 4 + `15` VCV-io Audited Declarations)
 
 Core proofs live in pure Lean 4 (`v4.33.1`, zero Mathlib, zero `VCVio`, zero `sorry`, zero `native_decide`, zero custom axioms) with a compile-time `run_cmd` axiom gate in [`lean/ArkPrivacyLean/AxiomCheck.lean`](lean/ArkPrivacyLean/AxiomCheck.lean); adaptive ROM and measure-theoretic Vector-Pedersen reductions live in the split [`lean-vcv/`](lean-vcv/) workspace (`v4.36.0`, `srcDir = "../lean"`). Full dependency graph in [docs/PROOF_GRAPH.md](docs/PROOF_GRAPH.md) and explicit trust boundaries in [docs/FORMAL_VERIFICATION.md](docs/FORMAL_VERIFICATION.md):
 

@@ -32,7 +32,7 @@ Independently verifies all canonical vector families plus adversarial negative t
        `MAC_GGM` algebraic check, `BlindIssueRequest` proof, `OutEq` ElGamal-to-Pedersen proof,
        `Balance` zero-sum Pedersen conservation proof, AND embedded `BulletproofRange51` check
        + negative tamper tests,
-     - Independent 9-equation `HonestIssue/v2` NIZK (`verify_honest_issue_nizk`) + negative tampers,
+     - Independent 9-equation `HonestIssue/v3` NIZK (`verify_honest_issue_nizk`) + negative tampers,
      - Updated `RoundParams` (`1,782 B`, `RoundParams/v5` committing `ppm_per_1000_blocks`,
        `vtxo_exit_delta`, and `wakeup_prefix_bits`) & `OutputInclusionReceipt` (`1,593 B`, `OutputReceipt/v3`)
        SHRINCS height-11 verification.
@@ -1814,6 +1814,7 @@ def decode_blind_issue_response_secp(wire_bytes: bytes) -> Dict[str, object]:
         "s_bx1": r.read_secp_scalar(),
         "s_bx2": r.read_secp_scalar(),
         "s_bx0_blind": r.read_secp_scalar(),
+        "s_r_iss": r.read_secp_scalar(),
     }
     r.ensure_eof()
     return resp
@@ -1827,9 +1828,9 @@ def verify_honest_issue_nizk(
     context: bytes,
 ) -> None:
     """
-    Independent pure-Python verification of ALL 9 equations of `BarkShield/KVAC/HonestIssue/v2`
+    Independent pure-Python verification of ALL 9 equations of `BarkShield/KVAC/HonestIssue/v3`
     (`kvac.rs::user_verify_and_unblind`), proving the ASP used committed `pp = (C_x0, X1_pub, X2_pub)`
-    and ZERO rogue per-user tagging keys!
+    and fresh ElGamal re-randomization `r_iss` with zero rogue per-user tagging keys.
     """
     c = SECP256K1
     g, h, _ = gens
@@ -1852,8 +1853,9 @@ def verify_honest_issue_nizk(
     s_bx1: int = resp["s_bx1"]  # type: ignore[assignment]
     s_bx2: int = resp["s_bx2"]  # type: ignore[assignment]
     s_bx0_blind: int = resp["s_bx0_blind"]  # type: ignore[assignment]
+    s_r_iss: int = resp["s_r_iss"]  # type: ignore[assignment]
 
-    # 9-equation Schnorr verification (exact match to `kvac.rs` lines 732-780):
+    # 9-equation Schnorr verification (exact match to `kvac.rs::user_verify_and_unblind`):
     t_u = c.msm([g, c.neg(u)], [s_b, chal])
     t_b_cx0 = c.msm([c_x0, c.neg(p_cx0)], [s_b, chal])
     t_b_x1 = c.msm([x1_pub, c.neg(p_x1)], [s_b, chal])
@@ -1861,12 +1863,15 @@ def verify_honest_issue_nizk(
     t_cx0 = c.msm([g, h, c.neg(p_cx0)], [s_bx0, s_bx0_blind, chal])
     t_x1 = c.msm([h, c.neg(p_x1)], [s_bx1, chal])
     t_x2 = c.msm([h, c.neg(p_x2)], [s_bx2, chal])
-    t_e1 = c.msm([ct1[0], ct2[0], c.neg(e1_tilde)], [s_bx1, s_bx2, chal])
-    t_e2 = c.msm([g, ct1[1], ct2[1], c.neg(e2_tilde)], [s_bx0, s_bx1, s_bx2, chal])
+    t_e1 = c.msm([g, ct1[0], ct2[0], c.neg(e1_tilde)], [s_r_iss, s_bx1, s_bx2, chal])
+    t_e2 = c.msm(
+        [user_pk, g, ct1[1], ct2[1], c.neg(e2_tilde)],
+        [s_r_iss, s_bx0, s_bx1, s_bx2, chal],
+    )
 
     name_b = c.name.encode("ascii")
     expected = c.hash_to_scalar(
-        "BarkShield/KVAC/HonestIssue/v2",
+        "BarkShield/KVAC/HonestIssue/v3",
         [
             struct.pack(">I", len(name_b)),
             name_b,
@@ -1898,7 +1903,7 @@ def verify_honest_issue_nizk(
         ],
     )
     if expected != chal:
-        raise ValueError("KVAC 9-equation HonestIssue/v2 NIZK verification failed")
+        raise ValueError("KVAC 9-equation HonestIssue/v3 NIZK verification failed")
 
 
 # ============================================================================
@@ -4368,7 +4373,7 @@ def verify_section_5(vectors: Dict[str, object]) -> int:
         hi_resp,
         hi_ctx,
     )
-    # Negative tamper checks on HonestIssue/v2 NIZK (2 checks: rogue pp.x1_pub + tampered s_bx1)
+    # Negative tamper checks on HonestIssue/v3 NIZK (3 checks: rogue pp.x1_pub, tampered s_bx1, tampered s_r_iss)
     rogue_x1 = SECP256K1.add(pp_x1, secp_h)
     assert rogue_x1 is not None
     try:
@@ -4378,7 +4383,7 @@ def verify_section_5(vectors: Dict[str, object]) -> int:
     except ValueError:
         pass
     else:
-        raise AssertionError("SECURITY FAILURE: HonestIssue/v2 accepted rogue pp.x1_pub!")
+        raise AssertionError("SECURITY FAILURE: HonestIssue/v3 accepted rogue pp.x1_pub!")
 
     bad_hi_resp = dict(hi_resp)
     bad_hi_resp["s_bx1"] = (int(hi_resp["s_bx1"]) + 1) % SECP_N  # type: ignore[arg-type]
@@ -4389,22 +4394,33 @@ def verify_section_5(vectors: Dict[str, object]) -> int:
     except ValueError:
         pass
     else:
-        raise AssertionError("SECURITY FAILURE: HonestIssue/v2 accepted tampered s_bx1!")
+        raise AssertionError("SECURITY FAILURE: HonestIssue/v3 accepted tampered s_bx1!")
+
+    bad_hi_riss = dict(hi_resp)
+    bad_hi_riss["s_r_iss"] = (int(hi_resp["s_r_iss"]) + 1) % SECP_N  # type: ignore[arg-type]
+    try:
+        verify_honest_issue_nizk(
+            (secp_g, secp_h, secp_h_nf), (pp_c_x0, pp_x1, pp_x2), hi_req, bad_hi_riss, hi_ctx
+        )
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("SECURITY FAILURE: HonestIssue/v3 accepted tampered s_r_iss!")
 
     elapsed_ms = (time.perf_counter() - t0) * 1000.0
     print(
-        f"[PASS] 5. FULL Pure-Python BulletproofRange51, AggBP51, KVAC ValueReissueProof, HonestIssue/v2 & BSHW\\x01 Wire "
+        f"[PASS] 5. FULL Pure-Python BulletproofRange51, AggBP51, KVAC ValueReissueProof, HonestIssue/v3 & BSHW\\x01 Wire "
         f"({elapsed_ms:.1f} ms):\n"
         f"       - secp256k1 BulletproofRange51 (688 B): Check 1 + 6-round IPA Check 2 PASS; 5/5 tampers rejected\n"
         f"       - NIST P-521 BulletproofRange51 (1,402 B): Check 1 + 6-round IPA Check 2 PASS; 3/3 tampers rejected\n"
         f"       - NIST P-521 Packed66 Schnorr (66 B pk, 132 B sig) & Parity-Free Packed66 Adaptor: U64_BE framed XOF + extract PASS; 2/2 tampers rejected\n"
         f"       - secp256k1 AggregatedBulletproof51 (m=4, 820 B): Check 1 + 8-round IPA Check 2 PASS; 3/3 tampers rejected\n"
         f"       - KVAC ValueReissueProof (1,725 B): Show MAC + BlindReq + OutEq + Balance + embedded BP51 PASS; 4/4 tampers rejected\n"
-        f"       - KVAC 9-equation HonestIssue/v2 NIZK: PASS; 2/2 tampers rejected (rogue pp.x1_pub + s_bx1)\n"
+        f"       - KVAC 9-equation HonestIssue/v3 NIZK: PASS; 3/3 tampers rejected (rogue pp.x1_pub + s_bx1 + s_r_iss)\n"
         f"       - RoundParams (1,782 B, v5 digest with ppm_per_1000={rp_ppm_per_1000}, exit_delta={rp_vtxo_exit_delta}, wakeup_bits={rp_wakeup_prefix_bits}) "
         f"& OutputInclusionReceipt (1,593 B, OutputReceipt/v3 incl. ephemeral_pk): SHRINCS height-11 sigs verified; 1/1 eph_pk tamper rejected"
     )
-    return 5 + 3 + 2 + 3 + 4 + 2 + 1
+    return 5 + 3 + 2 + 3 + 4 + 3 + 1
 
 
 def verify_section_6(vectors: Dict[str, object]) -> int:

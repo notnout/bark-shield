@@ -142,6 +142,10 @@ import ArkPrivacyLean.AxiomAudit
 #print axioms ArkPrivacy.CmzAgm.cmz14_forgery_poly_nonzero
 #print axioms ArkPrivacy.CmzAgm.cmz14_agm_euf_cma_bound
 #print axioms ArkPrivacy.CmzAgm.cmz14_agm_euf_cma_bound_deg2
+#print axioms ArkPrivacy.CmzAgm.cmz14_missing_r_iss_forgery_exists
+#print axioms ArkPrivacy.CmzAgm.cmz14_full_blind_issue_agm_bridge
+#print axioms ArkPrivacy.CmzAgm.cmz14_full_blind_issue_forgery_poly_nonzero
+#print axioms ArkPrivacy.CmzAgm.cmz14_full_blind_issue_agm_euf_cma_bound
 #print axioms ArkPrivacy.WhirComp.sumcheck_error_bound
 #print axioms ArkPrivacy.WhirComp.ood_error_bound
 #print axioms ArkPrivacy.WhirComp.whir_round_query_bound_classical
@@ -200,6 +204,8 @@ import ArkPrivacyLean.AxiomAudit
 #print axioms ArkPrivacy.Primality.p521_ipa_6round_bp51_extraction
 #print axioms ArkPrivacy.Primality.p521_ipa_8round_agg4_extraction
 #print axioms ArkPrivacy.Primality.p521_cmz14_agm_euf_cma_bound
+#print axioms ArkPrivacy.Primality.secp256k1_cmz14_full_blind_issue_agm_euf_cma_bound
+#print axioms ArkPrivacy.Primality.p521_cmz14_full_blind_issue_agm_euf_cma_bound
 #print axioms ArkPrivacy.Primality.p521_elgamal_indcpa_le_ddh
 -- Exact SHVZK & WHIR-STARK Linear Mask-Oracle HVZK Simulators
 #print axioms ArkPrivacy.ZK.exactDistEq_advNum_zero
@@ -419,6 +425,10 @@ run_cmd ArkPrivacy.AxiomAudit.assertStandardAxioms [
   ``ArkPrivacy.CmzAgm.cmz14_forgery_poly_nonzero,
   ``ArkPrivacy.CmzAgm.cmz14_agm_euf_cma_bound,
   ``ArkPrivacy.CmzAgm.cmz14_agm_euf_cma_bound_deg2,
+  ``ArkPrivacy.CmzAgm.cmz14_missing_r_iss_forgery_exists,
+  ``ArkPrivacy.CmzAgm.cmz14_full_blind_issue_agm_bridge,
+  ``ArkPrivacy.CmzAgm.cmz14_full_blind_issue_forgery_poly_nonzero,
+  ``ArkPrivacy.CmzAgm.cmz14_full_blind_issue_agm_euf_cma_bound,
   ``ArkPrivacy.WhirComp.sumcheck_error_bound,
   ``ArkPrivacy.WhirComp.ood_error_bound,
   ``ArkPrivacy.WhirComp.whir_round_query_bound_classical,
@@ -475,6 +485,8 @@ run_cmd ArkPrivacy.AxiomAudit.assertStandardAxioms [
   ``ArkPrivacy.Primality.p521_ipa_6round_bp51_extraction,
   ``ArkPrivacy.Primality.p521_ipa_8round_agg4_extraction,
   ``ArkPrivacy.Primality.p521_cmz14_agm_euf_cma_bound,
+  ``ArkPrivacy.Primality.secp256k1_cmz14_full_blind_issue_agm_euf_cma_bound,
+  ``ArkPrivacy.Primality.p521_cmz14_full_blind_issue_agm_euf_cma_bound,
   ``ArkPrivacy.Primality.p521_elgamal_indcpa_le_ddh,
   ``ArkPrivacy.ZK.exactDistEq_advNum_zero,
   ``ArkPrivacy.ZK.exactDistEq_prod,
@@ -615,5 +627,6 @@ run_cmd ArkPrivacy.AxiomAudit.assertConstructiveAxioms [
   ``ArkPrivacy.ArbitraryAmount.clean_inputs_exact_arbitrary_send_forces_mod500_complement,
   ``ArkPrivacy.ArbitraryAmount.phase1_fee_burn_leaks_mod500_to_phase2,
   ``ArkPrivacy.ArbitraryAmount.phase2_unredeemed_burn_eliminates_sender_odd_leaf,
-  ``ArkPrivacy.ArbitraryAmount.canonical_amount_zero_odd_zero_burn
+  ``ArkPrivacy.ArbitraryAmount.canonical_amount_zero_odd_zero_burn,
+  ``ArkPrivacy.CmzAgm.cmz14_missing_r_iss_forgery_exists
 ]

@@ -83,11 +83,12 @@ structure BlindIssueResp (G : Type) where
   e2Tilde : G
 
 def issuerBlindIssue {q : Nat} [ValidGroupOrder q] {G : Type} [PrimeGroup G q]
-    (sk : IssuerSecretKey q) (b : Scalar q)
+    (sk : IssuerSecretKey q) (userPk : G) (b rIss : Scalar q)
     (ct1 ct2 : ElGamalCt G) : BlindIssueResp G where
   u := smul b gen
-  e1Tilde := smul b (add (smul sk.x1 ct1.c1) (smul sk.x2 ct2.c1))
-  e2Tilde := smul b (add (smul sk.x0 gen) (add (smul sk.x1 ct1.c2) (smul sk.x2 ct2.c2)))
+  e1Tilde := add (smul rIss gen) (smul b (add (smul sk.x1 ct1.c1) (smul sk.x2 ct2.c1)))
+  e2Tilde := add (smul rIss userPk)
+                 (smul b (add (smul sk.x0 gen) (add (smul sk.x1 ct1.c2) (smul sk.x2 ct2.c2))))
 
 /-- User decrypts the blind MAC using ephemeral secret `k`. -/
 def userUnblindMac {q : Nat} [ValidGroupOrder q] {G : Type} [PrimeGroup G q]
@@ -100,19 +101,24 @@ def userUnblindMac {q : Nat} [ValidGroupOrder q] {G : Type} [PrimeGroup G q]
   Holds identically for `secp256k1` (`q = SECP_N`) and `NIST P-521` (`q = P521_N`).
 -/
 theorem blind_issue_decrypt_exact {q : Nat} [ValidGroupOrder q] {G : Type} [PrimeGroup G q]
-    (sk : IssuerSecretKey q) (b k m1 m2 r1 r2 : Scalar q)
+    (sk : IssuerSecretKey q) (b rIss k m1 m2 r1 r2 : Scalar q)
     (hb : smul b (gen : G) ≠ zero) :
     let userPk := smul k (gen : G)
     let ct1 := elGamalEncrypt userPk m1 r1
     let ct2 := elGamalEncrypt userPk m2 r2
-    let resp := issuerBlindIssue sk b ct1 ct2
+    let resp := issuerBlindIssue sk userPk b rIss ct1 ct2
     validMac sk m1 m2 (userUnblindMac k resp) := by
   dsimp only [validMac, userUnblindMac, issuerBlindIssue, elGamalEncrypt]
   refine ⟨hb, ?_⟩
-  have hE1 : smul k (smul b (add (smul sk.x1 (smul r1 (gen : G))) (smul sk.x2 (smul r2 gen))))
-      = add (smul b (smul sk.x1 (smul r1 (smul k gen))))
-            (smul b (smul sk.x2 (smul r2 (smul k gen)))) := by
-    rw [smul_add_point, smul_add_point]
+  have hRIss : smul k (smul rIss (gen : G)) = smul rIss (smul k (gen : G)) := by
+    rw [← smul_mul, ← smul_mul, Scalar.mul_comm]
+  have hE1 : smul k (add (smul rIss (gen : G))
+        (smul b (add (smul sk.x1 (smul r1 (gen : G))) (smul sk.x2 (smul r2 gen)))))
+      = add (smul rIss (smul k gen))
+            (add (smul b (smul sk.x1 (smul r1 (smul k gen))))
+                 (smul b (smul sk.x2 (smul r2 (smul k gen))))) := by
+    rw [smul_add_point, hRIss, smul_add_point, smul_add_point]
+    congr 1
     congr 1
     · rw [← smul_mul, ← smul_mul, ← smul_mul, ← smul_mul, ← smul_mul, ← smul_mul]
       congr 1
@@ -124,12 +130,14 @@ theorem blind_issue_decrypt_exact {q : Nat} [ValidGroupOrder q] {G : Type} [Prim
       rw [Scalar.mul_comm k b, Scalar.mul_assoc b k sk.x2, Scalar.mul_comm k sk.x2,
           ← Scalar.mul_assoc b sk.x2 k, Scalar.mul_assoc (b * sk.x2) k r2,
           Scalar.mul_comm k r2, ← Scalar.mul_assoc]
-  have hE2 : smul b (add (smul sk.x0 (gen : G))
-        (add (smul sk.x1 (add (smul m1 gen) (smul r1 (smul k gen))))
-             (smul sk.x2 (add (smul m2 gen) (smul r2 (smul k gen))))))
+  have hE2 : add (smul rIss (smul k (gen : G)))
+        (smul b (add (smul sk.x0 (gen : G))
+          (add (smul sk.x1 (add (smul m1 gen) (smul r1 (smul k gen))))
+               (smul sk.x2 (add (smul m2 gen) (smul r2 (smul k gen)))))))
       = add (smul (sk.x0 + sk.x1 * m1 + sk.x2 * m2) (smul b gen))
-            (add (smul b (smul sk.x1 (smul r1 (smul k gen))))
-                 (smul b (smul sk.x2 (smul r2 (smul k gen))))) := by
+            (add (smul rIss (smul k gen))
+              (add (smul b (smul sk.x1 (smul r1 (smul k gen))))
+                   (smul b (smul sk.x2 (smul r2 (smul k gen)))))) := by
     rw [smul_add_point, smul_add_point, smul_add_point, smul_add_point,
         smul_add_point, smul_add_point]
     have hCore : smul (sk.x0 + sk.x1 * m1 + sk.x2 * m2) (smul b (gen : G)) =
@@ -142,13 +150,14 @@ theorem blind_issue_decrypt_exact {q : Nat} [ValidGroupOrder q] {G : Type} [Prim
         · rw [← smul_mul, ← smul_mul, ← smul_mul, Scalar.mul_comm (sk.x1 * m1) b, Scalar.mul_assoc]
         · rw [← smul_mul, ← smul_mul, ← smul_mul, Scalar.mul_comm (sk.x2 * m2) b, Scalar.mul_assoc]
     rw [hCore]
-    have hRearrange : ∀ (a b1 c1 b2 c2 : G),
-        add a (add (add b1 c1) (add b2 c2)) = add (add a (add b1 b2)) (add c1 c2) := by
-      intro a b1 c1 b2 c2
+    have hRearrange : ∀ (r a b1 c1 b2 c2 : G),
+        add r (add a (add (add b1 c1) (add b2 c2))) =
+        add (add a (add b1 b2)) (add r (add c1 c2)) := by
+      intro r a b1 c1 b2 c2
       have hMid : add (add b1 c1) (add b2 c2) = add (add b1 b2) (add c1 c2) := by
         rw [add_assoc, ← add_assoc c1 b2 c2, add_comm c1 b2, add_assoc b2 c1 c2, ← add_assoc]
-      rw [hMid, ← add_assoc]
-    exact hRearrange _ _ _ _ _
+      rw [hMid, ← add_assoc a, ← add_assoc r, add_comm r (add a (add b1 b2)), add_assoc]
+    exact hRearrange _ _ _ _ _ _
   rw [hE1, hE2, add_sub_cancel]
 
 /-- Re-randomize a MAC `(U, U')` by multiplying both components by scalar `t`. -/
@@ -416,18 +425,19 @@ structure HonestIssueAnnouncements (G : Type) where
   tE1 : G
   tE2 : G
 
-/-- Prover's 5 Schnorr responses `(s_b, s_bx0, s_bx1, s_bx2, s_bx0_blind)`. -/
+/-- Prover's 6 Schnorr responses `(s_b, s_bx0, s_bx1, s_bx2, s_bx0_blind, s_r_iss)`. -/
 structure HonestIssueResponses (q : Nat) where
   sB : Scalar q
   sBx0 : Scalar q
   sBx1 : Scalar q
   sBx2 : Scalar q
   sBx0Blind : Scalar q
+  sRIss : Scalar q
 
-/-- Recompute the 9 verifier announcement equations from `(pp, ct1, ct2, stmt, chal, resp)`. -/
+/-- Recompute the 9 verifier announcement equations from `(pp, userPk, ct1, ct2, stmt, chal, resp)`. -/
 def verifyHonestIssueAnnouncements {q : Nat} [ValidGroupOrder q] {G : Type} [PrimeGroup G q]
     (gens : KvacGens q G) (pp : IssuerPublicParams G)
-    (ct1 ct2 : ElGamalCt G) (stmt : HonestIssueStatement G)
+    (userPk : G) (ct1 ct2 : ElGamalCt G) (stmt : HonestIssueStatement G)
     (chal : Scalar q) (resp : HonestIssueResponses q) : HonestIssueAnnouncements G where
   tU := sub (smul resp.sB gen) (smul chal stmt.u)
   tBCx0 := sub (smul resp.sB pp.cX0) (smul chal stmt.pCx0)
@@ -436,8 +446,11 @@ def verifyHonestIssueAnnouncements {q : Nat} [ValidGroupOrder q] {G : Type} [Pri
   tCx0 := sub (add (smul resp.sBx0 gen) (smul resp.sBx0Blind gens.h)) (smul chal stmt.pCx0)
   tX1 := sub (smul resp.sBx1 gens.h) (smul chal stmt.pX1)
   tX2 := sub (smul resp.sBx2 gens.h) (smul chal stmt.pX2)
-  tE1 := sub (add (smul resp.sBx1 ct1.c1) (smul resp.sBx2 ct2.c1)) (smul chal stmt.e1Tilde)
-  tE2 := sub (add (smul resp.sBx0 gen) (add (smul resp.sBx1 ct1.c2) (smul resp.sBx2 ct2.c2)))
+  tE1 := sub (add (smul resp.sRIss gen)
+                  (add (smul resp.sBx1 ct1.c1) (smul resp.sBx2 ct2.c1)))
+             (smul chal stmt.e1Tilde)
+  tE2 := sub (add (smul resp.sRIss userPk)
+                  (add (smul resp.sBx0 gen) (add (smul resp.sBx1 ct1.c2) (smul resp.sBx2 ct2.c2))))
              (smul chal stmt.e2Tilde)
 
 private theorem sigma_1_cancel {q : Nat} [ValidGroupOrder q] {G : Type} [PrimeGroup G q]
@@ -483,11 +496,41 @@ private theorem sigma_3_cancel {q : Nat} [ValidGroupOrder q] {G : Type} [PrimeGr
     add A0 (add A1 A2)
   rw [h2, h3, add_sub_cancel]
 
+private theorem sigma_4_cancel {q : Nat} [ValidGroupOrder q] {G : Type} [PrimeGroup G q]
+    (wr w0 w1 w2 c vr v0 v1 v2 : Scalar q) (PR P0 P1 P2 : G) :
+    sub (add (smul (wr + c * vr) PR)
+             (add (smul (w0 + c * v0) P0) (add (smul (w1 + c * v1) P1) (smul (w2 + c * v2) P2))))
+        (smul c (add (smul vr PR) (add (smul v0 P0) (add (smul v1 P1) (smul v2 P2))))) =
+    add (smul wr PR) (add (smul w0 P0) (add (smul w1 P1) (smul w2 P2))) := by
+  rw [smul_add_scalar, smul_add_scalar, smul_add_scalar, smul_add_scalar,
+      smul_add_point, smul_add_point, smul_add_point,
+      ← smul_mul, ← smul_mul, ← smul_mul, ← smul_mul]
+  let AR := smul wr PR; let BR := smul (c * vr) PR
+  let A0 := smul w0 P0; let B0 := smul (c * v0) P0
+  let A1 := smul w1 P1; let B1 := smul (c * v1) P1
+  let A2 := smul w2 P2; let B2 := smul (c * v2) P2
+  have h2 : add (add A1 B1) (add A2 B2) = add (add A1 A2) (add B1 B2) := by
+    rw [add_assoc, ← add_assoc B1 A2 B2, add_comm B1 A2, add_assoc A2 B1 B2, ← add_assoc]
+  have h3 : add (add A0 B0) (add (add A1 A2) (add B1 B2)) =
+      add (add A0 (add A1 A2)) (add B0 (add B1 B2)) := by
+    rw [add_assoc, ← add_assoc B0 (add A1 A2) (add B1 B2),
+        add_comm B0 (add A1 A2),
+        add_assoc (add A1 A2) B0 (add B1 B2), ← add_assoc]
+  have h4 : add (add AR BR) (add (add A0 (add A1 A2)) (add B0 (add B1 B2))) =
+      add (add AR (add A0 (add A1 A2))) (add BR (add B0 (add B1 B2))) := by
+    rw [add_assoc, ← add_assoc BR (add A0 (add A1 A2)) (add B0 (add B1 B2)),
+        add_comm BR (add A0 (add A1 A2)),
+        add_assoc (add A0 (add A1 A2)) BR (add B0 (add B1 B2)), ← add_assoc]
+  change sub (add (add AR BR) (add (add A0 B0) (add (add A1 B1) (add A2 B2))))
+             (add BR (add B0 (add B1 B2))) = add AR (add A0 (add A1 A2))
+  rw [h2, h3, h4, add_sub_cancel]
+
 /--
   **Theorem 7 (9-Equation Issuer Honest-Issuance Sigma Completeness):**
   An honest issuer holding `sk` with `pp = derivePublicParams gens sk`, nonce `b`,
-  scaled secrets `(bx0, bx1, bx2, bx0Blind) = (b*x0, b*x1, b*x2, b*x0Blind)`,
-  and commitment nonces `(wb, wBx0, wBx1, wBx2, wBx0b)` produces responses that
+  fresh ElGamal re-randomization scalar `rIss`, scaled secrets
+  `(bx0, bx1, bx2, bx0Blind) = (b*x0, b*x1, b*x2, b*x0Blind)`,
+  and commitment nonces `(wb, wBx0, wBx1, wBx2, wBx0b, wRIss)` produces responses that
   reconstruct ALL 9 verifier announcement equations identically for any challenge `chal`.
   (Scope: algebraic completeness of the 9-equation Sigma verifier; Fiat-Shamir
   soundness relies on ROM special soundness outside this algebraic module.)
@@ -495,8 +538,8 @@ private theorem sigma_3_cancel {q : Nat} [ValidGroupOrder q] {G : Type} [PrimeGr
 theorem honest_issue_sigma_9eq_complete
     {q : Nat} [ValidGroupOrder q] {G : Type} [PrimeGroup G q]
     (gens : KvacGens q G) (sk : IssuerSecretKey q)
-    (ct1 ct2 : ElGamalCt G)
-    (b wb wBx0 wBx1 wBx2 wBx0b chal : Scalar q) :
+    (userPk : G) (ct1 ct2 : ElGamalCt G)
+    (b rIss wb wBx0 wBx1 wBx2 wBx0b wRIss chal : Scalar q) :
     let pp := derivePublicParams gens sk
     let bx0 := b * sk.x0
     let bx1 := b * sk.x1
@@ -507,14 +550,16 @@ theorem honest_issue_sigma_9eq_complete
         pCx0 := smul b pp.cX0
         pX1 := smul b pp.x1Pub
         pX2 := smul b pp.x2Pub
-        e1Tilde := add (smul bx1 ct1.c1) (smul bx2 ct2.c1)
-        e2Tilde := add (smul bx0 gen) (add (smul bx1 ct1.c2) (smul bx2 ct2.c2)) }
+        e1Tilde := add (smul rIss gen) (add (smul bx1 ct1.c1) (smul bx2 ct2.c1))
+        e2Tilde := add (smul rIss userPk)
+                       (add (smul bx0 gen) (add (smul bx1 ct1.c2) (smul bx2 ct2.c2))) }
     let resp : HonestIssueResponses q :=
       { sB := wb + chal * b
         sBx0 := wBx0 + chal * bx0
         sBx1 := wBx1 + chal * bx1
         sBx2 := wBx2 + chal * bx2
-        sBx0Blind := wBx0b + chal * bx0Blind }
+        sBx0Blind := wBx0b + chal * bx0Blind
+        sRIss := wRIss + chal * rIss }
     let expected : HonestIssueAnnouncements G :=
       { tU := smul wb gen
         tBCx0 := smul wb pp.cX0
@@ -523,9 +568,10 @@ theorem honest_issue_sigma_9eq_complete
         tCx0 := add (smul wBx0 gen) (smul wBx0b gens.h)
         tX1 := smul wBx1 gens.h
         tX2 := smul wBx2 gens.h
-        tE1 := add (smul wBx1 ct1.c1) (smul wBx2 ct2.c1)
-        tE2 := add (smul wBx0 gen) (add (smul wBx1 ct1.c2) (smul wBx2 ct2.c2)) }
-    verifyHonestIssueAnnouncements gens pp ct1 ct2 stmt chal resp = expected := by
+        tE1 := add (smul wRIss gen) (add (smul wBx1 ct1.c1) (smul wBx2 ct2.c1))
+        tE2 := add (smul wRIss userPk)
+                   (add (smul wBx0 gen) (add (smul wBx1 ct1.c2) (smul wBx2 ct2.c2))) }
+    verifyHonestIssueAnnouncements gens pp userPk ct1 ct2 stmt chal resp = expected := by
   dsimp only [verifyHonestIssueAnnouncements, derivePublicParams]
   have hpCx0 : smul b (add (smul sk.x0 (gen : G)) (smul sk.x0Blind gens.h)) =
       add (smul (b * sk.x0) gen) (smul (b * sk.x0Blind) gens.h) := by
@@ -542,8 +588,9 @@ theorem honest_issue_sigma_9eq_complete
   · rw [hpCx0]; exact sigma_2_cancel wBx0 wBx0b chal (b * sk.x0) (b * sk.x0Blind) gen gens.h
   · rw [hpX1]; exact sigma_1_cancel wBx1 chal (b * sk.x1) gens.h
   · rw [hpX2]; exact sigma_1_cancel wBx2 chal (b * sk.x2) gens.h
-  · exact sigma_2_cancel wBx1 wBx2 chal (b * sk.x1) (b * sk.x2) ct1.c1 ct2.c1
-  · exact sigma_3_cancel wBx0 wBx1 wBx2 chal (b * sk.x0) (b * sk.x1) (b * sk.x2) gen ct1.c2 ct2.c2
+  · exact sigma_3_cancel wRIss wBx1 wBx2 chal rIss (b * sk.x1) (b * sk.x2) gen ct1.c1 ct2.c1
+  · exact sigma_4_cancel wRIss wBx0 wBx1 wBx2 chal rIss (b * sk.x0) (b * sk.x1) (b * sk.x2)
+      userPk gen ct1.c2 ct2.c2
 
 /--
   **Theorem 8 (Issuer Honest-Issuance NIZK Extracted-Witness Key Binding):**
@@ -614,8 +661,8 @@ theorem honest_issue_nizk_binds_issuer_keys
 theorem honest_issue_extracted_mac_exact
     {q : Nat} [ValidGroupOrder q] {G : Type} [PrimeGroup G q]
     (gens : KvacGens q G) (pp : IssuerPublicParams G)
-    (ct1 ct2 : ElGamalCt G)
-    (b bInv bx0 bx1 bx2 bx0Blind : Scalar q)
+    (userPk : G) (ct1 ct2 : ElGamalCt G)
+    (b bInv rIss bx0 bx1 bx2 bx0Blind : Scalar q)
     (hInv : b * bInv = 1)
     (hCx0 : smul b pp.cX0 = add (smul bx0 gen) (smul bx0Blind gens.h))
     (hX1 : smul b pp.x1Pub = smul bx1 gens.h)
@@ -623,10 +670,11 @@ theorem honest_issue_extracted_mac_exact
     let sk : IssuerSecretKey q := ⟨bx0 * bInv, bx1 * bInv, bx2 * bInv, bx0Blind * bInv⟩
     let rawResp : BlindIssueResp G :=
       { u := smul b gen
-        e1Tilde := add (smul bx1 ct1.c1) (smul bx2 ct2.c1)
-        e2Tilde := add (smul bx0 gen) (add (smul bx1 ct1.c2) (smul bx2 ct2.c2)) }
+        e1Tilde := add (smul rIss gen) (add (smul bx1 ct1.c1) (smul bx2 ct2.c1))
+        e2Tilde := add (smul rIss userPk)
+                       (add (smul bx0 gen) (add (smul bx1 ct1.c2) (smul bx2 ct2.c2))) }
     derivePublicParams gens sk = pp ∧
-    rawResp = issuerBlindIssue sk b ct1 ct2 := by
+    rawResp = issuerBlindIssue sk userPk b rIss ct1 ct2 := by
   have hKeys := honest_issue_nizk_binds_issuer_keys gens pp b bInv bx0 bx1 bx2 bx0Blind hInv hCx0 hX1 hX2
   have hCancel : ∀ v : Scalar q, b * (v * bInv) = v := by
     intro v
@@ -644,8 +692,10 @@ theorem honest_issue_extracted_mac_exact
       rw [← h1, ← h2, ← h3]
   · dsimp only [issuerBlindIssue]
     congr 1
-    · rw [smul_add_point, ← smul_mul, ← smul_mul, hCancel bx1, hCancel bx2]
-    · rw [smul_add_point, smul_add_point, ← smul_mul, ← smul_mul, ← smul_mul,
+    · congr 1
+      rw [smul_add_point, ← smul_mul, ← smul_mul, hCancel bx1, hCancel bx2]
+    · congr 1
+      rw [smul_add_point, smul_add_point, ← smul_mul, ← smul_mul, ← smul_mul,
           hCancel bx0, hCancel bx1, hCancel bx2]
 
 /-- Explicit zero-sorry instantiation check for `secp256k1` (`SECP_N`). -/

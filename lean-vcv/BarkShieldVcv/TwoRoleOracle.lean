@@ -10,7 +10,7 @@ import BarkShieldVcv.Core.Oracle
   Separates private signer/issuer random-oracle queries (`specPriv`) from public
   adversary random-oracle queries (`specPub`) running behind uncached private coins
   `unifSpec`. Because `ArkPrivacyLean.TranscriptFraming.domain_inj` partitions Bark-Shield's
-  domain-separated tags (`BarkShield/P521Schnorr/Packed66/v2`, `BarkShield/CMZ14/HonestIssue/v2`,
+  domain-separated tags (`BarkShield/P521Schnorr/Packed66/v2`, `BarkShield/CMZ14/HonestIssue/v3`,
   `BarkShield/WS-Ark/RoundParams/v5`, etc.) into disjoint subspaces, one shared lazy
   random oracle on the sum signature `specPriv + specPub` is **distributionally identical**
   to two independent lazy random oracles with separate caches!

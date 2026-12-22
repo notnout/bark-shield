@@ -1624,32 +1624,33 @@ structure HonestIssueTranscript (q : Nat) (G : Type) where
 /-- Exact 9-equation verification predicate directly from `Kvac.verifyHonestIssueAnnouncements`. -/
 def honestIssueVerifies
     (gens : Kvac.KvacGens q G) (pp : Kvac.IssuerPublicParams G)
-    (ct1 ct2 : Kvac.ElGamalCt G) (stmt : Kvac.HonestIssueStatement G)
+    (userPk : G) (ct1 ct2 : Kvac.ElGamalCt G) (stmt : Kvac.HonestIssueStatement G)
     (tr : HonestIssueTranscript q G) : Prop :=
-  Kvac.verifyHonestIssueAnnouncements gens pp ct1 ct2 stmt tr.chal tr.resp = tr.ann
+  Kvac.verifyHonestIssueAnnouncements gens pp userPk ct1 ct2 stmt tr.chal tr.resp = tr.ann
 
 /-- Honest issuer statement `(u, pCx0, pX1, pX2, e1Tilde, e2Tilde)` matching `Kvac.honest_issue_sigma_9eq_complete`. -/
 def honestIssueStatement
     (gens : Kvac.KvacGens q G) (sk : Kvac.IssuerSecretKey q)
-    (ct1 ct2 : Kvac.ElGamalCt G) (b : Scalar q) : Kvac.HonestIssueStatement G :=
+    (userPk : G) (ct1 ct2 : Kvac.ElGamalCt G) (b rIss : Scalar q) : Kvac.HonestIssueStatement G :=
   let pp := Kvac.derivePublicParams gens sk
   { u := smul b gen
     pCx0 := smul b pp.cX0
     pX1 := smul b pp.x1Pub
     pX2 := smul b pp.x2Pub
-    e1Tilde := add (smul (b * sk.x1) ct1.c1) (smul (b * sk.x2) ct2.c1)
-    e2Tilde := add (smul (b * sk.x0) gen)
-                   (add (smul (b * sk.x1) ct1.c2) (smul (b * sk.x2) ct2.c2)) }
+    e1Tilde := add (smul rIss gen) (add (smul (b * sk.x1) ct1.c1) (smul (b * sk.x2) ct2.c1))
+    e2Tilde := add (smul rIss userPk)
+                   (add (smul (b * sk.x0) gen)
+                        (add (smul (b * sk.x1) ct1.c2) (smul (b * sk.x2) ct2.c2))) }
 
 /--
   Real 9-equation `HonestIssue` prover: uses issuer secret key `sk = (x0, x1, x2, x0Blind)`,
-  issuance nonce `b`, and 5 fresh commitment nonces `(wb, wBx0, wBx1, wBx2, wBx0b)` matching
-  the exact 5-response `Kvac.HonestIssueResponses` definition in `KvacSoundness.lean`.
+  issuance nonce `b`, ElGamal re-randomization scalar `rIss`, and 6 fresh commitment nonces
+  `(wb, wBx0, wBx1, wBx2, wBx0b, wRIss)` matching `Kvac.HonestIssueResponses`.
 -/
 def honestIssueReal
     (gens : Kvac.KvacGens q G) (sk : Kvac.IssuerSecretKey q)
-    (ct1 ct2 : Kvac.ElGamalCt G) (b chal : Scalar q)
-    (wb wBx0 wBx1 wBx2 wBx0b : Scalar q) : HonestIssueTranscript q G :=
+    (userPk : G) (ct1 ct2 : Kvac.ElGamalCt G) (b rIss chal : Scalar q)
+    (wb wBx0 wBx1 wBx2 wBx0b wRIss : Scalar q) : HonestIssueTranscript q G :=
   let pp := Kvac.derivePublicParams gens sk
   { ann :=
       { tU := smul wb gen
@@ -1659,27 +1660,30 @@ def honestIssueReal
         tCx0 := add (smul wBx0 gen) (smul wBx0b gens.h)
         tX1 := smul wBx1 gens.h
         tX2 := smul wBx2 gens.h
-        tE1 := add (smul wBx1 ct1.c1) (smul wBx2 ct2.c1)
-        tE2 := add (smul wBx0 gen) (add (smul wBx1 ct1.c2) (smul wBx2 ct2.c2)) }
+        tE1 := add (smul wRIss gen) (add (smul wBx1 ct1.c1) (smul wBx2 ct2.c1))
+        tE2 := add (smul wRIss userPk)
+                   (add (smul wBx0 gen) (add (smul wBx1 ct1.c2) (smul wBx2 ct2.c2))) }
     chal := chal
     resp :=
       { sB := wb + chal * b
         sBx0 := wBx0 + chal * (b * sk.x0)
         sBx1 := wBx1 + chal * (b * sk.x1)
         sBx2 := wBx2 + chal * (b * sk.x2)
-        sBx0Blind := wBx0b + chal * (b * sk.x0Blind) } }
+        sBx0Blind := wBx0b + chal * (b * sk.x0Blind)
+        sRIss := wRIss + chal * rIss } }
 
 /--
   Witness-free 9-equation `HonestIssue` SHVZK simulator: takes ONLY public issuer keys
-  `pp = (cX0, x1Pub, x2Pub)`, ciphertexts `(ct1, ct2)`, public statement `stmt`, challenge
-  `chal`, and 5 uniform simulated responses `resp : Kvac.HonestIssueResponses q` (NO `sk`, NO `b`!),
-  computing all 9 commitment announcements algebraically via `Kvac.verifyHonestIssueAnnouncements`.
+  `pp = (cX0, x1Pub, x2Pub)`, user key `userPk`, ciphertexts `(ct1, ct2)`, public statement `stmt`,
+  challenge `chal`, and 6 uniform simulated responses `resp : Kvac.HonestIssueResponses q`
+  (NO `sk`, NO `b`, NO `rIss`!), computing all 9 commitment announcements algebraically via
+  `Kvac.verifyHonestIssueAnnouncements`.
 -/
 def honestIssueSim
     (gens : Kvac.KvacGens q G) (pp : Kvac.IssuerPublicParams G)
-    (ct1 ct2 : Kvac.ElGamalCt G) (stmt : Kvac.HonestIssueStatement G)
+    (userPk : G) (ct1 ct2 : Kvac.ElGamalCt G) (stmt : Kvac.HonestIssueStatement G)
     (chal : Scalar q) (resp : Kvac.HonestIssueResponses q) : HonestIssueTranscript q G where
-  ann := Kvac.verifyHonestIssueAnnouncements gens pp ct1 ct2 stmt chal resp
+  ann := Kvac.verifyHonestIssueAnnouncements gens pp userPk ct1 ct2 stmt chal resp
   chal := chal
   resp := resp
 
@@ -1690,18 +1694,18 @@ def honestIssueSim
 -/
 theorem honestIssueSim_verifies
     (gens : Kvac.KvacGens q G) (pp : Kvac.IssuerPublicParams G)
-    (ct1 ct2 : Kvac.ElGamalCt G) (stmt : Kvac.HonestIssueStatement G)
+    (userPk : G) (ct1 ct2 : Kvac.ElGamalCt G) (stmt : Kvac.HonestIssueStatement G)
     (chal : Scalar q) (resp : Kvac.HonestIssueResponses q) :
-    honestIssueVerifies gens pp ct1 ct2 stmt
-      (honestIssueSim gens pp ct1 ct2 stmt chal resp) :=
+    honestIssueVerifies gens pp userPk ct1 ct2 stmt
+      (honestIssueSim gens pp userPk ct1 ct2 stmt chal resp) :=
   rfl
 
 /-- Explicit 9-equation additive verification form for `honestIssueSim`. -/
 theorem honestIssueSim_verifies_9eq
     (gens : Kvac.KvacGens q G) (pp : Kvac.IssuerPublicParams G)
-    (ct1 ct2 : Kvac.ElGamalCt G) (stmt : Kvac.HonestIssueStatement G)
+    (userPk : G) (ct1 ct2 : Kvac.ElGamalCt G) (stmt : Kvac.HonestIssueStatement G)
     (chal : Scalar q) (resp : Kvac.HonestIssueResponses q) :
-    let tr := honestIssueSim gens pp ct1 ct2 stmt chal resp
+    let tr := honestIssueSim gens pp userPk ct1 ct2 stmt chal resp
     smul resp.sB gen = add tr.ann.tU (smul chal stmt.u) ∧
     smul resp.sB pp.cX0 = add tr.ann.tBCx0 (smul chal stmt.pCx0) ∧
     smul resp.sB pp.x1Pub = add tr.ann.tBX1 (smul chal stmt.pX1) ∧
@@ -1709,8 +1713,10 @@ theorem honestIssueSim_verifies_9eq
     add (smul resp.sBx0 gen) (smul resp.sBx0Blind gens.h) = add tr.ann.tCx0 (smul chal stmt.pCx0) ∧
     smul resp.sBx1 gens.h = add tr.ann.tX1 (smul chal stmt.pX1) ∧
     smul resp.sBx2 gens.h = add tr.ann.tX2 (smul chal stmt.pX2) ∧
-    add (smul resp.sBx1 ct1.c1) (smul resp.sBx2 ct2.c1) = add tr.ann.tE1 (smul chal stmt.e1Tilde) ∧
-    add (smul resp.sBx0 gen) (add (smul resp.sBx1 ct1.c2) (smul resp.sBx2 ct2.c2)) =
+    add (smul resp.sRIss gen) (add (smul resp.sBx1 ct1.c1) (smul resp.sBx2 ct2.c1)) =
+      add tr.ann.tE1 (smul chal stmt.e1Tilde) ∧
+    add (smul resp.sRIss userPk)
+        (add (smul resp.sBx0 gen) (add (smul resp.sBx1 ct1.c2) (smul resp.sBx2 ct2.c2))) =
       add tr.ann.tE2 (smul chal stmt.e2Tilde) := by
   dsimp only [honestIssueSim, Kvac.verifyHonestIssueAnnouncements]
   exact ⟨(sub_add_cancel _ _).symm, (sub_add_cancel _ _).symm, (sub_add_cancel _ _).symm,
@@ -1721,18 +1727,20 @@ theorem honestIssueSim_verifies_9eq
     `Kvac.honest_issue_sigma_9eq_complete` from `KvacSoundness.lean`. -/
 theorem honestIssueReal_eq_honestIssueSim
     (gens : Kvac.KvacGens q G) (sk : Kvac.IssuerSecretKey q)
-    (ct1 ct2 : Kvac.ElGamalCt G) (b chal wb wBx0 wBx1 wBx2 wBx0b : Scalar q) :
+    (userPk : G) (ct1 ct2 : Kvac.ElGamalCt G) (b rIss chal wb wBx0 wBx1 wBx2 wBx0b wRIss : Scalar q) :
     let pp := Kvac.derivePublicParams gens sk
-    let stmt := honestIssueStatement gens sk ct1 ct2 b
+    let stmt := honestIssueStatement gens sk userPk ct1 ct2 b rIss
     let resp : Kvac.HonestIssueResponses q :=
       { sB := wb + chal * b
         sBx0 := wBx0 + chal * (b * sk.x0)
         sBx1 := wBx1 + chal * (b * sk.x1)
         sBx2 := wBx2 + chal * (b * sk.x2)
-        sBx0Blind := wBx0b + chal * (b * sk.x0Blind) }
-    honestIssueReal gens sk ct1 ct2 b chal wb wBx0 wBx1 wBx2 wBx0b =
-    honestIssueSim gens pp ct1 ct2 stmt chal resp := by
-  have hComp := Kvac.honest_issue_sigma_9eq_complete gens sk ct1 ct2 b wb wBx0 wBx1 wBx2 wBx0b chal
+        sBx0Blind := wBx0b + chal * (b * sk.x0Blind)
+        sRIss := wRIss + chal * rIss }
+    honestIssueReal gens sk userPk ct1 ct2 b rIss chal wb wBx0 wBx1 wBx2 wBx0b wRIss =
+    honestIssueSim gens pp userPk ct1 ct2 stmt chal resp := by
+  have hComp := Kvac.honest_issue_sigma_9eq_complete gens sk userPk ct1 ct2 b rIss
+    wb wBx0 wBx1 wBx2 wBx0b wRIss chal
   dsimp only [honestIssueReal, honestIssueSim, honestIssueStatement]
   congr 1
   exact hComp.symm
@@ -1740,64 +1748,70 @@ theorem honestIssueReal_eq_honestIssueSim
 /--
   **Theorem 4b (Exact Perfect SHVZK for the 9-Equation `HonestIssue` Sigma Protocol):**
   For ANY valid issuer secret key `sk = (x0, x1, x2, x0Blind)` with public parameters
-  `pp = Kvac.derivePublicParams gens sk`, ANY blind-issuance nonce `b`, ANY user ElGamal
-  ciphertexts `(ct1, ct2)`, and ANY fixed verifier challenge `chal`:
-  the real prover distribution over uniform `(wb, wBx0, wBx1, wBx2, wBx0b) ∈ (Fin q)^5`
+  `pp = Kvac.derivePublicParams gens sk`, ANY blind-issuance nonce `b`, ANY ElGamal
+  re-randomization scalar `rIss`, ANY user key `userPk`, ANY ciphertexts `(ct1, ct2)`,
+  and ANY fixed verifier challenge `chal`:
+  the real prover distribution over uniform `(wb, wBx0, wBx1, wBx2, wBx0b, wRIss) ∈ (Fin q)^6`
   and the witness-free simulator `honestIssueSim` over uniform
-  `(sB, sBx0, sBx1, sBx2, sBx0Blind) ∈ (Fin q)^5` are **100% identically distributed**
+  `(sB, sBx0, sBx1, sBx2, sBx0Blind, sRIss) ∈ (Fin q)^6` are **100% identically distributed**
   (exact zero statistical distance for EVERY unbounded distinguisher `D`).
 -/
 theorem honestIssue_shvzk_perfect
     (gens : Kvac.KvacGens q G) (sk : Kvac.IssuerSecretKey q)
-    (ct1 ct2 : Kvac.ElGamalCt G) (b chal : Scalar q) :
+    (userPk : G) (ct1 ct2 : Kvac.ElGamalCt G) (b rIss chal : Scalar q) :
     let pp := Kvac.derivePublicParams gens sk
-    let stmt := honestIssueStatement gens sk ct1 ct2 b
+    let stmt := honestIssueStatement gens sk userPk ct1 ct2 b rIss
     exactDistEq
-      ((finSpace5 q).map (fun p =>
-        honestIssueReal gens sk ct1 ct2 b chal
+      ((finSpace6 q).map (fun p =>
+        honestIssueReal gens sk userPk ct1 ct2 b rIss chal
           (finToScalar p.1) (finToScalar p.2.1) (finToScalar p.2.2.1)
-          (finToScalar p.2.2.2.1) (finToScalar p.2.2.2.2)))
-      ((finSpace5 q).map (fun p =>
-        honestIssueSim gens pp ct1 ct2 stmt chal
+          (finToScalar p.2.2.2.1) (finToScalar p.2.2.2.2.1) (finToScalar p.2.2.2.2.2)))
+      ((finSpace6 q).map (fun p =>
+        honestIssueSim gens pp userPk ct1 ct2 stmt chal
           { sB := finToScalar p.1
             sBx0 := finToScalar p.2.1
             sBx1 := finToScalar p.2.2.1
             sBx2 := finToScalar p.2.2.2.1
-            sBx0Blind := finToScalar p.2.2.2.2 })) := by
+            sBx0Blind := finToScalar p.2.2.2.2.1
+            sRIss := finToScalar p.2.2.2.2.2 })) := by
   dsimp only
   let dB := chal * b
   let d0 := chal * (b * sk.x0)
   let d1 := chal * (b * sk.x1)
   let d2 := chal * (b * sk.x2)
   let dBl := chal * (b * sk.x0Blind)
-  refine exactDistEq_of_bijection_prod5
-    (fun p => honestIssueReal gens sk ct1 ct2 b chal
+  let dR := chal * rIss
+  refine exactDistEq_of_bijection_prod6
+    (fun p => honestIssueReal gens sk userPk ct1 ct2 b rIss chal
       (finToScalar p.1) (finToScalar p.2.1) (finToScalar p.2.2.1)
-      (finToScalar p.2.2.2.1) (finToScalar p.2.2.2.2))
-    (fun p => honestIssueSim gens (Kvac.derivePublicParams gens sk) ct1 ct2
-      (honestIssueStatement gens sk ct1 ct2 b) chal
+      (finToScalar p.2.2.2.1) (finToScalar p.2.2.2.2.1) (finToScalar p.2.2.2.2.2))
+    (fun p => honestIssueSim gens (Kvac.derivePublicParams gens sk) userPk ct1 ct2
+      (honestIssueStatement gens sk userPk ct1 ct2 b rIss) chal
       { sB := finToScalar p.1
         sBx0 := finToScalar p.2.1
         sBx1 := finToScalar p.2.2.1
         sBx2 := finToScalar p.2.2.2.1
-        sBx0Blind := finToScalar p.2.2.2.2 })
+        sBx0Blind := finToScalar p.2.2.2.2.1
+        sRIss := finToScalar p.2.2.2.2.2 })
     (shiftFin dB) (shiftFin (-dB))
     (shiftFin d0) (shiftFin (-d0))
     (shiftFin d1) (shiftFin (-d1))
     (shiftFin d2) (shiftFin (-d2))
     (shiftFin dBl) (shiftFin (-dBl))
+    (shiftFin dR) (shiftFin (-dR))
     (shiftFin_left_inv dB) (shiftFin_right_inv dB)
     (shiftFin_left_inv d0) (shiftFin_right_inv d0)
     (shiftFin_left_inv d1) (shiftFin_right_inv d1)
     (shiftFin_left_inv d2) (shiftFin_right_inv d2)
-    (shiftFin_left_inv dBl) (shiftFin_right_inv dBl) ?_
+    (shiftFin_left_inv dBl) (shiftFin_right_inv dBl)
+    (shiftFin_left_inv dR) (shiftFin_right_inv dR) ?_
   intro p
-  dsimp only [shiftFin, dB, d0, d1, d2, dBl]
+  dsimp only [shiftFin, dB, d0, d1, d2, dBl, dR]
   rw [finToScalar_scalarToFin, finToScalar_scalarToFin, finToScalar_scalarToFin,
-      finToScalar_scalarToFin, finToScalar_scalarToFin]
-  exact honestIssueReal_eq_honestIssueSim gens sk ct1 ct2 b chal
+      finToScalar_scalarToFin, finToScalar_scalarToFin, finToScalar_scalarToFin]
+  exact honestIssueReal_eq_honestIssueSim gens sk userPk ct1 ct2 b rIss chal
     (finToScalar p.1) (finToScalar p.2.1) (finToScalar p.2.2.1)
-    (finToScalar p.2.2.2.1) (finToScalar p.2.2.2.2)
+    (finToScalar p.2.2.2.1) (finToScalar p.2.2.2.2.1) (finToScalar p.2.2.2.2.2)
 
 end HonestIssueSHVZK
 
@@ -2299,22 +2313,23 @@ theorem secp256k1_kvacShow_revealM1_shvzk_perfect
 theorem secp256k1_honest_issue_shvzk_perfect
     {G : Type} [PrimeGroup G SECP_N]
     (gens : Kvac.KvacGens SECP_N G) (sk : Kvac.IssuerSecretKey SECP_N)
-    (ct1 ct2 : Kvac.ElGamalCt G) (b chal : Scalar SECP_N) :
+    (userPk : G) (ct1 ct2 : Kvac.ElGamalCt G) (b rIss chal : Scalar SECP_N) :
     let pp := Kvac.derivePublicParams gens sk
-    let stmt := honestIssueStatement gens sk ct1 ct2 b
+    let stmt := honestIssueStatement gens sk userPk ct1 ct2 b rIss
     exactDistEq
-      ((finSpace5 SECP_N).map (fun p =>
-        honestIssueReal gens sk ct1 ct2 b chal
+      ((finSpace6 SECP_N).map (fun p =>
+        honestIssueReal gens sk userPk ct1 ct2 b rIss chal
           (finToScalar p.1) (finToScalar p.2.1) (finToScalar p.2.2.1)
-          (finToScalar p.2.2.2.1) (finToScalar p.2.2.2.2)))
-      ((finSpace5 SECP_N).map (fun p =>
-        honestIssueSim gens pp ct1 ct2 stmt chal
+          (finToScalar p.2.2.2.1) (finToScalar p.2.2.2.2.1) (finToScalar p.2.2.2.2.2)))
+      ((finSpace6 SECP_N).map (fun p =>
+        honestIssueSim gens pp userPk ct1 ct2 stmt chal
           { sB := finToScalar p.1
             sBx0 := finToScalar p.2.1
             sBx1 := finToScalar p.2.2.1
             sBx2 := finToScalar p.2.2.2.1
-            sBx0Blind := finToScalar p.2.2.2.2 })) :=
-  honestIssue_shvzk_perfect gens sk ct1 ct2 b chal
+            sBx0Blind := finToScalar p.2.2.2.2.1
+            sRIss := finToScalar p.2.2.2.2.2 })) :=
+  honestIssue_shvzk_perfect gens sk userPk ct1 ct2 b rIss chal
 
 /-- **Unconditional `secp256k1` Schnorr Perfect SHVZK**. -/
 theorem secp256k1_schnorr_shvzk_perfect
@@ -2451,22 +2466,23 @@ theorem p521_kvacShow_revealM1_shvzk_perfect
 theorem p521_honest_issue_shvzk_perfect
     {G : Type} [PrimeGroup G P521_N]
     (gens : Kvac.KvacGens P521_N G) (sk : Kvac.IssuerSecretKey P521_N)
-    (ct1 ct2 : Kvac.ElGamalCt G) (b chal : Scalar P521_N) :
+    (userPk : G) (ct1 ct2 : Kvac.ElGamalCt G) (b rIss chal : Scalar P521_N) :
     let pp := Kvac.derivePublicParams gens sk
-    let stmt := honestIssueStatement gens sk ct1 ct2 b
+    let stmt := honestIssueStatement gens sk userPk ct1 ct2 b rIss
     exactDistEq
-      ((finSpace5 P521_N).map (fun p =>
-        honestIssueReal gens sk ct1 ct2 b chal
+      ((finSpace6 P521_N).map (fun p =>
+        honestIssueReal gens sk userPk ct1 ct2 b rIss chal
           (finToScalar p.1) (finToScalar p.2.1) (finToScalar p.2.2.1)
-          (finToScalar p.2.2.2.1) (finToScalar p.2.2.2.2)))
-      ((finSpace5 P521_N).map (fun p =>
-        honestIssueSim gens pp ct1 ct2 stmt chal
+          (finToScalar p.2.2.2.1) (finToScalar p.2.2.2.2.1) (finToScalar p.2.2.2.2.2)))
+      ((finSpace6 P521_N).map (fun p =>
+        honestIssueSim gens pp userPk ct1 ct2 stmt chal
           { sB := finToScalar p.1
             sBx0 := finToScalar p.2.1
             sBx1 := finToScalar p.2.2.1
             sBx2 := finToScalar p.2.2.2.1
-            sBx0Blind := finToScalar p.2.2.2.2 })) :=
-  honestIssue_shvzk_perfect gens sk ct1 ct2 b chal
+            sBx0Blind := finToScalar p.2.2.2.2.1
+            sRIss := finToScalar p.2.2.2.2.2 })) :=
+  honestIssue_shvzk_perfect gens sk userPk ct1 ct2 b rIss chal
 
 /-- **Unconditional NIST `P-521` Bulletproofs Polynomial Blinding Perfect SHVZK**
     (automatically discharges `[PrimeOrder P521_N]` via `Primality.instPrimeP521N`). -/

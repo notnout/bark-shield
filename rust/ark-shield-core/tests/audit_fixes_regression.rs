@@ -33,7 +33,9 @@ use ark_shield_core::cred_backend::{
 use ark_shield_core::group_trait::{CurvePoint, PrimeGroup, PrimeScalar};
 use ark_shield_core::kvac::{
     build_show_presentation, create_blind_issue_request, issuer_blind_issue,
-    prove_value_reissue_compact, user_verify_and_unblind, IssuerSecretKey, KvacGens,
+    prove_value_reissue_compact, user_verify_and_unblind, verify_show_presentation,
+    verify_value_reissue, BlindIssueRequest, BlindIssueUserState, Credential, ElGamalCt,
+    IssuerSecretKey, KvacGens,
 };
 use ark_shield_core::p521_group::{P521Group, P521Point, P521Scalar};
 use ark_shield_core::ptlc::{
@@ -4953,4 +4955,142 @@ fn crit3_ephemeral_pk_committed_in_receipt_proposal_and_global_cosigners() {
         proposal_asp_sig: bad_sig,
     };
     assert!(fraud.verify::<Bip340SchnorrSigner>(&asp_pk_bytes));
+}
+
+fn assert_e1_tilde_inflation_exploit_rejected<G: PrimeGroup>() {
+    let mut rng = StdRng::seed_from_u64(0xE1_71_1D_E5_A7_7A_C0_01);
+    let gens = KvacGens::<G>::standard();
+    let sk = IssuerSecretKey::<G>::random(&mut rng);
+    let pp = sk.public_params(&gens);
+    let ctx = b"audit-r-iss-elgamal-rerandomization";
+
+    // Craft a valid BlindIssueRequest while retaining ElGamal randomness `(r1, r2)`.
+    let k = G::Scalar::random(&mut rng);
+    let user_pk = G::Point::GENERATOR.smul(k);
+    let m1 = G::Scalar::from_u64(100_000);
+    let m2 = G::Scalar::random(&mut rng);
+    let r1 = G::Scalar::random(&mut rng);
+    let r2 = G::Scalar::random(&mut rng);
+    let ct1 = ElGamalCt::<G>::encrypt(user_pk, m1, r1);
+    let ct2 = ElGamalCt::<G>::encrypt(user_pk, m2, r2);
+
+    let wk = G::Scalar::random(&mut rng);
+    let wm1 = G::Scalar::random(&mut rng);
+    let wm2 = G::Scalar::random(&mut rng);
+    let wr1 = G::Scalar::random(&mut rng);
+    let wr2 = G::Scalar::random(&mut rng);
+    let a_pk = G::Point::GENERATOR.smul(wk);
+    let a_11 = G::Point::GENERATOR.smul(wr1);
+    let a_12 = G::Point::GENERATOR.smul(wm1).add(user_pk.smul(wr1));
+    let a_21 = G::Point::GENERATOR.smul(wr2);
+    let a_22 = G::Point::GENERATOR.smul(wm2).add(user_pk.smul(wr2));
+
+    let name_len = (G::NAME.len() as u32).to_be_bytes();
+    let ctx_len = (ctx.len() as u32).to_be_bytes();
+    let rev_bytes = vec![0u8; G::Scalar::BYTE_LEN];
+    let challenge = G::Scalar::hash_to_scalar(
+        "BarkShield/KVAC/BlindReq/v2",
+        &[
+            &name_len,
+            G::NAME.as_bytes(),
+            &ctx_len,
+            ctx,
+            &gens.g.to_compressed_vec(),
+            &gens.h.to_compressed_vec(),
+            &[0u8],
+            &rev_bytes,
+            &user_pk.to_compressed_vec(),
+            &ct1.c1.to_compressed_vec(),
+            &ct1.c2.to_compressed_vec(),
+            &ct2.c1.to_compressed_vec(),
+            &ct2.c2.to_compressed_vec(),
+            &a_pk.to_compressed_vec(),
+            &a_11.to_compressed_vec(),
+            &a_12.to_compressed_vec(),
+            &a_21.to_compressed_vec(),
+            &a_22.to_compressed_vec(),
+        ],
+    );
+    let req = BlindIssueRequest {
+        user_pk,
+        ct1,
+        ct2,
+        revealed_m1: None,
+        challenge,
+        resp_k: wk.add(challenge.mul(k)),
+        resp_m1: wm1.add(challenge.mul(m1)),
+        resp_m2: wm2.add(challenge.mul(m2)),
+        resp_r1: wr1.add(challenge.mul(r1)),
+        resp_r2: wr2.add(challenge.mul(r2)),
+    };
+    let user_state = BlindIssueUserState { k, m1, m2 };
+
+    // Honest issuer issues twice on the same request; `r_iss` must randomize e1_tilde/e2_tilde/s_r_iss.
+    let resp = issuer_blind_issue(&mut rng, &gens, &sk, &req, ctx).expect("issue 1");
+    let resp2 = issuer_blind_issue(&mut rng, &gens, &sk, &req, ctx).expect("issue 2");
+    assert_ne!(resp.e1_tilde, resp2.e1_tilde, "e1_tilde must be rerandomized by fresh r_iss");
+    assert_ne!(resp.e2_tilde, resp2.e2_tilde, "e2_tilde must be rerandomized by fresh r_iss");
+    assert_ne!(resp.s_r_iss, resp2.s_r_iss, "s_r_iss must be fresh per issuance");
+
+    // Tampering s_r_iss must fail user_verify_and_unblind.
+    let mut bad_resp = resp.clone();
+    bad_resp.s_r_iss = bad_resp.s_r_iss.add(G::Scalar::ONE);
+    assert!(
+        user_verify_and_unblind(&gens, &pp, &req, &bad_resp, &user_state, ctx).is_err(),
+        "tampered s_r_iss must be rejected"
+    );
+
+    // Honest unblinding still succeeds identically because r_iss*(k*G) - k*(r_iss*G) = 0.
+    let cred = user_verify_and_unblind(&gens, &pp, &req, &resp, &user_state, ctx)
+        .expect("honest unblind must succeed");
+    let (honest_pres, _) =
+        build_show_presentation(&mut rng, &gens, &pp, &cred, false, None, ctx);
+    assert!(verify_show_presentation(&gens, &sk, &honest_pres, ctx));
+
+    // Attempt the old unlimited value-inflation exploit:
+    //   lambda = (target_m1 - m1) * r1^{-1}  (inflate 100k sats -> 10 BTC)
+    //   forged_m2 = m2 + lambda * r2
+    //   forged_u_prime = u_prime + lambda * e1_tilde
+    let target_m1 = G::Scalar::from_u64(1_000_000_000);
+    for lambda in [
+        target_m1.sub(m1).mul(r1.inv().expect("r1 invertible")),
+        G::Scalar::ONE,
+    ] {
+        let forged_cred = Credential {
+            m1: m1.add(lambda.mul(r1)),
+            m2: m2.add(lambda.mul(r2)),
+            u: cred.u,
+            u_prime: cred.u_prime.add(resp.e1_tilde.smul(lambda)),
+        };
+        let (forged_pres, _) =
+            build_show_presentation(&mut rng, &gens, &pp, &forged_cred, false, None, ctx);
+        assert!(
+            !verify_show_presentation(&gens, &sk, &forged_pres, ctx),
+            "SECURITY FAILURE: e1_tilde inflation forgery accepted!"
+        );
+        if forged_cred.m1 == target_m1 {
+            let reissue_ctx = b"audit-r-iss-reissue";
+            let (forged_reissue, _) = prove_value_reissue_compact(
+                &mut rng,
+                &gens,
+                &pp,
+                &[forged_cred],
+                &[],
+                1_000_000_000,
+                0,
+                reissue_ctx,
+            )
+            .expect("prover builds self-consistent reissue proof for forged cred");
+            assert!(
+                verify_value_reissue(&gens, &sk, &forged_reissue, reissue_ctx).is_err(),
+                "SECURITY FAILURE: verify_value_reissue accepted e1_tilde inflated credential!"
+            );
+        }
+    }
+}
+
+#[test]
+fn critical_r_iss_elgamal_rerandomization_blocks_e1_tilde_inflation() {
+    assert_e1_tilde_inflation_exploit_rejected::<Secp256k1Group>();
+    assert_e1_tilde_inflation_exploit_rejected::<P521Group>();
 }

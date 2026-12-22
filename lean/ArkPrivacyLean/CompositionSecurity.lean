@@ -951,11 +951,11 @@ theorem honest_issue_cheating_soundness_bound
     {q Qhi Rhi Hhi : Nat} [PrimeOrder q] {G : Type} [PrimeGroup G q] [DecidableEq G]
     (issuerProver : Forking.RomHonestIssueProver Qhi Rhi Hhi q G)
     (hRhPos : 0 < Rhi * Hhi)
-    (hFalseStmt : ¬ ∃ (b : Scalar q) (sk : Kvac.IssuerSecretKey q),
+    (hFalseStmt : ¬ ∃ (b rIss : Scalar q) (sk : Kvac.IssuerSecretKey q),
       Kvac.derivePublicParams issuerProver.gens sk = issuerProver.pp ∧
       ({ u := issuerProver.stmt.u, e1Tilde := issuerProver.stmt.e1Tilde,
          e2Tilde := issuerProver.stmt.e2Tilde } : Kvac.BlindIssueResp G) =
-        Kvac.issuerBlindIssue sk b issuerProver.ct1 issuerProver.ct2) :
+        Kvac.issuerBlindIssue sk issuerProver.userPk b rIss issuerProver.ct1 issuerProver.ct2) :
     Forking.extractedHonestIssueForksCount issuerProver = 0 ∧
     Forking.totalAccQ issuerProver.accQ ≤ Qhi * Rhi ∧
     WhirComp.ErrRat.le
@@ -972,10 +972,10 @@ theorem honest_issue_cheating_soundness_bound
     rcases hFields with ⟨hCx0, hX1, hX2, hU, hE1, hE2⟩
     have hPpEq :
         Kvac.derivePublicParams issuerProver.gens
-          (Forking.romHonestIssueExtract issuerProver i t.1 t.2.1 t.2.2).2 =
+          (Forking.romHonestIssueExtract issuerProver i t.1 t.2.1 t.2.2).2.2 =
         issuerProver.pp := by
       cases hP1 : Kvac.derivePublicParams issuerProver.gens
-          (Forking.romHonestIssueExtract issuerProver i t.1 t.2.1 t.2.2).2
+          (Forking.romHonestIssueExtract issuerProver i t.1 t.2.1 t.2.2).2.2
       cases hP2 : issuerProver.pp
       simp only [hP1, hP2] at hCx0 hX1 hX2
       rw [hCx0, hX1, hX2]
@@ -983,17 +983,22 @@ theorem honest_issue_cheating_soundness_bound
         ({ u := issuerProver.stmt.u, e1Tilde := issuerProver.stmt.e1Tilde,
            e2Tilde := issuerProver.stmt.e2Tilde } : Kvac.BlindIssueResp G) =
           Kvac.issuerBlindIssue
-            (Forking.romHonestIssueExtract issuerProver i t.1 t.2.1 t.2.2).2
+            (Forking.romHonestIssueExtract issuerProver i t.1 t.2.1 t.2.2).2.2
+            issuerProver.userPk
             (Forking.romHonestIssueExtract issuerProver i t.1 t.2.1 t.2.2).1
+            (Forking.romHonestIssueExtract issuerProver i t.1 t.2.1 t.2.2).2.1
             issuerProver.ct1 issuerProver.ct2 := by
       cases hR : Kvac.issuerBlindIssue
-          (Forking.romHonestIssueExtract issuerProver i t.1 t.2.1 t.2.2).2
+          (Forking.romHonestIssueExtract issuerProver i t.1 t.2.1 t.2.2).2.2
+          issuerProver.userPk
           (Forking.romHonestIssueExtract issuerProver i t.1 t.2.1 t.2.2).1
+          (Forking.romHonestIssueExtract issuerProver i t.1 t.2.1 t.2.2).2.1
           issuerProver.ct1 issuerProver.ct2
       simp only [hR] at hU hE1 hE2
       rw [hU, hE1, hE2]
     exact hFalseStmt ⟨(Forking.romHonestIssueExtract issuerProver i t.1 t.2.1 t.2.2).1,
-                      (Forking.romHonestIssueExtract issuerProver i t.1 t.2.1 t.2.2).2,
+                      (Forking.romHonestIssueExtract issuerProver i t.1 t.2.1 t.2.2).2.1,
+                      (Forking.romHonestIssueExtract issuerProver i t.1 t.2.1 t.2.2).2.2,
                       hPpEq, hRespEq⟩
   have hFork := Forking.honest_issue_rom_extraction_bound issuerProver
   dsimp only at hFork
@@ -1052,11 +1057,11 @@ theorem ws_ark_classical_soundness_composed
     -- Pillar 2: Cheating HonestIssue ROM prover on a false issuance statement
     {Qhi Rhi Hhi : Nat} (issuerProver : Forking.RomHonestIssueProver Qhi Rhi Hhi q G)
     (hRhPos : 0 < Rhi * Hhi)
-    (hFalseIssuerStmt : ¬ ∃ (b : Scalar q) (sk : Kvac.IssuerSecretKey q),
+    (hFalseIssuerStmt : ¬ ∃ (b rIss : Scalar q) (sk : Kvac.IssuerSecretKey q),
       Kvac.derivePublicParams issuerProver.gens sk = issuerProver.pp ∧
       ({ u := issuerProver.stmt.u, e1Tilde := issuerProver.stmt.e1Tilde,
          e2Tilde := issuerProver.stmt.e2Tilde } : Kvac.BlindIssueResp G) =
-        Kvac.issuerBlindIssue sk b issuerProver.ct1 issuerProver.ct2)
+        Kvac.issuerBlindIssue sk issuerProver.userPk b rIss issuerProver.ct1 issuerProver.ct2)
     -- Pillar 3: Bulletproofs 6-round (n=64) and 8-round (n=256, m=4) IPA fork trees + explicit DLog assumption ratio
     (g6 h6 : List G) (u6 P6 : G) (hg6 : g6.length = 64) (hh6 : h6.length = 64)
     (tree6 : IpaExt.IpaForkTree q 6 g6 h6 u6 P6)
@@ -1271,11 +1276,11 @@ theorem secp256k1_ws_ark_classical_soundness_composed
     (hFresh : ∀ t : Fin T, (forgeries t).isFresh)
     {Qhi Rhi Hhi : Nat} (issuerProver : Forking.RomHonestIssueProver Qhi Rhi Hhi SECP_N G)
     (hRhPos : 0 < Rhi * Hhi)
-    (hFalseIssuerStmt : ¬ ∃ (b : Scalar SECP_N) (sk : Kvac.IssuerSecretKey SECP_N),
+    (hFalseIssuerStmt : ¬ ∃ (b rIss : Scalar SECP_N) (sk : Kvac.IssuerSecretKey SECP_N),
       Kvac.derivePublicParams issuerProver.gens sk = issuerProver.pp ∧
       ({ u := issuerProver.stmt.u, e1Tilde := issuerProver.stmt.e1Tilde,
          e2Tilde := issuerProver.stmt.e2Tilde } : Kvac.BlindIssueResp G) =
-        Kvac.issuerBlindIssue sk b issuerProver.ct1 issuerProver.ct2)
+        Kvac.issuerBlindIssue sk issuerProver.userPk b rIss issuerProver.ct1 issuerProver.ct2)
     (g6 h6 : List G) (u6 P6 : G) (hg6 : g6.length = 64) (hh6 : h6.length = 64)
     (tree6 : IpaExt.IpaForkTree SECP_N 6 g6 h6 u6 P6)
     (g8 h8 : List G) (u8 P8 : G) (hg8 : g8.length = 256) (hh8 : h8.length = 256)
@@ -1363,11 +1368,11 @@ theorem p521_ws_ark_classical_soundness_composed
     (hFresh : ∀ t : Fin T, (forgeries t).isFresh)
     {Qhi Rhi Hhi : Nat} (issuerProver : Forking.RomHonestIssueProver Qhi Rhi Hhi P521_N G)
     (hRhPos : 0 < Rhi * Hhi)
-    (hFalseIssuerStmt : ¬ ∃ (b : Scalar P521_N) (sk : Kvac.IssuerSecretKey P521_N),
+    (hFalseIssuerStmt : ¬ ∃ (b rIss : Scalar P521_N) (sk : Kvac.IssuerSecretKey P521_N),
       Kvac.derivePublicParams issuerProver.gens sk = issuerProver.pp ∧
       ({ u := issuerProver.stmt.u, e1Tilde := issuerProver.stmt.e1Tilde,
          e2Tilde := issuerProver.stmt.e2Tilde } : Kvac.BlindIssueResp G) =
-        Kvac.issuerBlindIssue sk b issuerProver.ct1 issuerProver.ct2)
+        Kvac.issuerBlindIssue sk issuerProver.userPk b rIss issuerProver.ct1 issuerProver.ct2)
     (g6 h6 : List G) (u6 P6 : G) (hg6 : g6.length = 64) (hh6 : h6.length = 64)
     (tree6 : IpaExt.IpaForkTree P521_N 6 g6 h6 u6 P6)
     (g8 h8 : List G) (u8 P8 : G) (hg8 : g8.length = 256) (hh8 : h8.length = 256)
