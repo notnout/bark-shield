@@ -21,12 +21,15 @@
 
 import ArkPrivacyLean.Group
 import ArkPrivacyLean.ForkingLemma
+import ArkPrivacyLean.ZeroKnowledgeSimulation
 
 namespace ArkPrivacy.Oafe.HaKvac
 
 open ArkPrivacy
 open ArkPrivacy.PrimeGroup
 open ArkPrivacy.Forking (scalarInv mul_scalarInv)
+open ArkPrivacy.Games (finToScalar scalarToFin finToScalar_scalarToFin scalarToFin_finToScalar)
+open ArkPrivacy.ZK (exactDistEq finSpace3 exactDistEq_of_bijection_prod3)
 
 /-! ### Local Scalar & Group Algebra Helpers -/
 
@@ -113,18 +116,20 @@ structure IssuerSk (q : Nat) where
   x3 : Scalar q
   x0_blind : Scalar q
 
-/-- Issuer public parameters `(C_x0, X1, X2, X3)`. -/
+/-- Issuer public parameters `(C_x0, X1, X2, X3, X3_G)` matching `kvac.rs` `HaIssuerPublicParams`. -/
 structure IssuerPp (G : Type) where
   c_x0 : G
   x1_pub : G
   x2_pub : G
   x3_pub : G
+  x3_g : G
 
 def mkPublicParams (gens : KvacGens G) (sk : IssuerSk q) : IssuerPp G where
   c_x0 := add (smul sk.x0 gen) (smul sk.x0_blind gens.h)
   x1_pub := smul sk.x1 gens.h
   x2_pub := smul sk.x2 gens.h
   x3_pub := smul sk.x3 gens.h
+  x3_g := smul sk.x3 gen
 
 /-! ### 1. Honest-Issuance Completeness (with `r_iss` & `s_asp`) -/
 
@@ -339,8 +344,9 @@ private theorem show_eq_helper (A B Z D R c_v : G) :
 
 /--
   **Theorem 3a (`ha_kvac_show_exact_iff`):**
-  For `reveal_m1 = false` (5-eq `Show` with `pp.x3_pub = sk.x3 · H` and `δ · H` blinding),
-  `Z_asp = Z_user ↔ C_V - r_v·G = (x0 + x1·m1 + x2·m2)·U' + x3·(T - δ·H)`.
+  For `HaShowHidden` (`reveal_m1 = false`, using `pp.x3_g = sk.x3 · G` and `δ · G` blinding,
+  matching `kvac.rs` verbatim):
+  `Z_asp = Z_user ↔ C_V - r_v·G = (x0 + x1·m1 + x2·m2)·U' + x3·(T - δ·G)`.
 -/
 theorem ha_kvac_show_exact_iff
     (gens : KvacGens G) (sk : IssuerSk q)
@@ -353,12 +359,12 @@ theorem ha_kvac_show_exact_iff
                       (add (smul sk.x1 c_m1)
                         (add (smul sk.x2 c_m2) (smul sk.x3 t_pt)))) c_v
     let z_user := sub (add (smul z1 pp.x1_pub)
-                        (add (smul z2 pp.x2_pub) (smul delta pp.x3_pub)))
+                        (add (smul z2 pp.x2_pub) (smul delta pp.x3_g)))
                       (smul r_v gen)
     z_asp = z_user ↔
       sub c_v (smul r_v gen) =
         add (smul (sk.x0 + sk.x1 * m1 + sk.x2 * m2) u_p)
-            (smul sk.x3 (sub t_pt (smul delta gens.h))) := by
+            (smul sk.x3 (sub t_pt (smul delta gen))) := by
   intro pp z_asp z_user
   have hLHS_expand :
       add (smul sk.x0 u_p) (add (smul sk.x1 c_m1) (add (smul sk.x2 c_m2) (smul sk.x3 t_pt))) =
@@ -369,8 +375,8 @@ theorem ha_kvac_show_exact_iff
     rw [Scalar.mul_comm sk.x1 z1, Scalar.mul_comm sk.x2 z2]
     simp only [add_assoc, g_add_left_comm, add_comm]
   have hT_expand :
-      smul sk.x3 (sub t_pt (smul delta gens.h)) =
-      sub (smul sk.x3 t_pt) (smul delta pp.x3_pub) := by
+      smul sk.x3 (sub t_pt (smul delta gen)) =
+      sub (smul sk.x3 t_pt) (smul delta pp.x3_g) := by
     simp only [pp, mkPublicParams, smul_sub_point, ← smul_mul]
     rw [Scalar.mul_comm sk.x3 delta]
   simp only [z_asp, z_user, hLHS_expand, hT_expand]
@@ -1172,58 +1178,185 @@ theorem ha_kvac_agm_unforgeability_from_poly_identity {Q : Nat}
 
 /--
   **Theorem 12 (`ha_kvac_unlocked_antidos_reduces_to_cmz14`):**
-  When `lock_point = O` (`y = 0`, `t_pt = O`, `delta = 0`), the unified `HA-KVAC`
-  credential and direct `Show` equation reduce identically to plain CMZ14 `MAC_GGM`:
-  `v = (x0 + x1 * m1 + x2 * m2) * u` and `z_asp = z2 * x2_pub - r_v * G`.
+  When `t_pt = O` (`delta = 0`, unlocked mode), the unified `HA-KVAC` direct `Show`
+  verification equation is **logically equivalent (`↔`)** to plain CMZ14 `MAC_GGM`
+  verification (zero artificial `sk.x3 * 0` hypothesis):
+    `z_asp = z_user ↔ C_V - r_v·G = (x0 + x1·m1 + x2·m2)·U'`.
 -/
 theorem ha_kvac_unlocked_antidos_reduces_to_cmz14
     (gens : KvacGens G) (sk : IssuerSk q)
-    (u v : G) (m1 m2 z z2 r_v : Scalar q)
-    (hMac : v = smul (sk.x0 + sk.x1 * m1 + sk.x2 * m2 + sk.x3 * 0) u) :
-    let u_p := smul z u
-    let v_p := smul z v
-    let c_m2 := add (smul m2 u_p) (smul z2 gens.h)
-    let c_v := add v_p (smul r_v (gen (G := G)))
-    let t_pt : G := zero
+    (u_p c_m2 c_v : G) (m1 m2 z2 r_v : Scalar q)
+    (hCm2 : c_m2 = add (smul m2 u_p) (smul z2 gens.h)) :
     let x2_pub := smul sk.x2 gens.h
+    let t_pt : G := zero
     let z_asp := sub (add (smul (sk.x0 + sk.x1 * m1) u_p)
                       (add (smul sk.x2 c_m2) (smul sk.x3 t_pt))) c_v
-    v = smul (sk.x0 + sk.x1 * m1 + sk.x2 * m2) u ∧
-    z_asp = sub (smul z2 x2_pub) (smul r_v (gen (G := G))) := by
-  intro u_p v_p c_m2 c_v t_pt x2_pub z_asp
-  have hMac' : v = smul (sk.x0 + sk.x1 * m1 + sk.x2 * m2) u := by
-    simpa [Scalar.mul_zero, Scalar.add_zero] using hMac
+    let z_user := sub (smul z2 x2_pub) (smul r_v (gen (G := G)))
+    z_asp = z_user ↔
+      sub c_v (smul r_v (gen (G := G))) =
+        smul (sk.x0 + sk.x1 * m1 + sk.x2 * m2) u_p := by
+  intro x2_pub t_pt z_asp z_user
   have hShow := ha_kvac_show_direct_exact_iff (G := G) (q := q)
-    gens sk u_p c_m2 c_v t_pt m1 m2 z2 0 r_v rfl
-  have hRHS :
-      sub c_v (smul r_v gen) =
-      add (smul (sk.x0 + sk.x1 * m1 + sk.x2 * m2) u_p)
-          (smul sk.x3 (sub t_pt (smul 0 gen))) := by
-    have hZ0 : smul sk.x3 (zero : G) = zero := by
-      have h0 : (zero : G) = smul (0 : Scalar q) gen := (smul_zero gen).symm
-      rw [h0, ← smul_mul, Scalar.mul_zero, smul_zero]
-    simp only [c_v, v_p, u_p, t_pt, add_sub_cancel, smul_zero, sub_self, hZ0, add_zero]
-    rw [hMac', ← smul_mul, Scalar.mul_comm, smul_mul]
-  have hZ := hShow.mpr hRHS
-  simp only [smul_zero, add_zero] at hZ
-  exact ⟨hMac', hZ⟩
+    gens sk u_p c_m2 c_v t_pt m1 m2 z2 0 r_v hCm2
+  have hZ0 : smul sk.x3 (zero : G) = zero := by
+    have h0 : (zero : G) = smul (0 : Scalar q) gen := (smul_zero gen).symm
+    rw [h0, ← smul_mul, Scalar.mul_zero, smul_zero]
+  simpa only [x2_pub, t_pt, z_asp, z_user, smul_zero, add_zero, sub_self, hZ0] using hShow
+
+/-- Transcript of the 3-response unlocked `HaShowDirect` / `AntiDosPresentation` Sigma protocol. -/
+structure HaUnlockedShowTranscript (q : Nat) (G : Type) where
+  a_z : G
+  a_cm2 : G
+  a_nf : G
+  c : Scalar q
+  s_m2 : Scalar q
+  s_z2 : Scalar q
+  s_rv : Scalar q
+
+/-- Real prover transcript given witness `(m2, z2, r_v)` and nonces `(k_m2, k_z2, k_rv)`. -/
+def haUnlockedShowReal
+    (gens : KvacGens G) (x2_pub u_p : G)
+    (m2 z2 r_v c k_m2 k_z2 k_rv : Scalar q) : HaUnlockedShowTranscript q G :=
+  { a_z := sub (smul k_z2 x2_pub) (smul k_rv gen)
+    a_cm2 := add (smul k_m2 u_p) (smul k_z2 gens.h)
+    a_nf := smul k_m2 gens.h_nf
+    c
+    s_m2 := k_m2 + c * m2
+    s_z2 := k_z2 + c * z2
+    s_rv := k_rv + c * r_v }
+
+/-- Zero-knowledge simulator transcript given only public `(c_m2, nf, z_asp, c)` and
+    simulated responses `(s_m2, s_z2, s_rv)`. -/
+def haUnlockedShowSim
+    (gens : KvacGens G) (x2_pub u_p c_m2 nf z_asp : G)
+    (c s_m2 s_z2 s_rv : Scalar q) : HaUnlockedShowTranscript q G :=
+  { a_z := sub (sub (smul s_z2 x2_pub) (smul s_rv gen)) (smul c z_asp)
+    a_cm2 := sub (add (smul s_m2 u_p) (smul s_z2 gens.h)) (smul c c_m2)
+    a_nf := sub (smul s_m2 gens.h_nf) (smul c nf)
+    c
+    s_m2
+    s_z2
+    s_rv }
+
+/-- Every simulated unlocked `HaShowDirect` transcript passes all 3 verification equations. -/
+theorem ha_kvac_unlocked_antidos_shvzk_verifies
+    (gens : KvacGens G) (x2_pub x3_g u_p c_m2 nf z_asp : G)
+    (c s_m2 s_z2 s_rv : Scalar q) :
+    let tr := haUnlockedShowSim gens x2_pub u_p c_m2 nf z_asp c s_m2 s_z2 s_rv
+    sub (add (smul tr.s_z2 x2_pub) (smul 0 x3_g)) (smul tr.s_rv (gen (G := G))) =
+      add tr.a_z (smul tr.c z_asp) ∧
+    add (smul tr.s_m2 u_p) (smul tr.s_z2 gens.h) = add tr.a_cm2 (smul tr.c c_m2) ∧
+    smul tr.s_m2 gens.h_nf = add tr.a_nf (smul tr.c nf) := by
+  intro tr
+  have h := ha_kvac_show_direct_shvzk_perfect gens x2_pub x3_g u_p c_m2 nf z_asp c s_m2 s_z2 0 s_rv
+  simpa [tr, haUnlockedShowSim, smul_zero, add_zero] using h
+
+private theorem ha_pt_shift_cancel (w1 w2 c x1 x2 : Scalar q) (P Q : G) :
+    sub (add (smul (w1 + c * x1) P) (smul (w2 + c * x2) Q))
+        (smul c (add (smul x1 P) (smul x2 Q))) =
+    add (smul w1 P) (smul w2 Q) := by
+  simp only [smul_add_scalar, smul_add_point, ← smul_mul]
+  apply add_right_cancel (z := add (smul (c * x1) P) (smul (c * x2) Q))
+  rw [sub_add_cancel]
+  simp only [add_assoc, g_add_left_comm]
+
+private theorem ha_pt_sub_shift_cancel (w1 w2 c x1 x2 : Scalar q) (P Q : G) :
+    sub (sub (smul (w1 + c * x1) P) (smul (w2 + c * x2) Q))
+        (smul c (sub (smul x1 P) (smul x2 Q))) =
+    sub (smul w1 P) (smul w2 Q) := by
+  simp only [smul_add_scalar, smul_sub_point, ← smul_mul]
+  apply add_right_cancel (z := sub (smul (c * x1) P) (smul (c * x2) Q))
+  rw [sub_add_cancel]
+  apply add_right_cancel (z := add (smul w2 Q) (smul (c * x2) Q))
+  rw [sub_add_cancel]
+  have hR :
+      add (add (sub (smul w1 P) (smul w2 Q)) (sub (smul (c * x1) P) (smul (c * x2) Q)))
+          (add (smul w2 Q) (smul (c * x2) Q)) =
+      add (smul w1 P) (smul (c * x1) P) := by
+    calc add (add (sub (smul w1 P) (smul w2 Q)) (sub (smul (c * x1) P) (smul (c * x2) Q)))
+             (add (smul w2 Q) (smul (c * x2) Q))
+        = add (add (sub (smul w1 P) (smul w2 Q)) (smul w2 Q))
+              (add (sub (smul (c * x1) P) (smul (c * x2) Q)) (smul (c * x2) Q)) := by
+            simp only [add_assoc, g_add_left_comm]
+      _ = add (smul w1 P) (smul (c * x1) P) := by
+            rw [sub_add_cancel, sub_add_cancel]
+  exact hR.symm
 
 /--
   **Theorem 13 (`ha_kvac_unlocked_antidos_shvzk`):**
-  3-response `(s_m2, s_z2, s_rv)` SHVZK simulator equivalence for unlocked direct
-  `Show` / `AntiDosPresentation` (`t_pt = O`, `s_delta = 0`).
+  Exact statistical indistinguishability (`exactDistEq`, zero statistical distance against
+  every unbounded distinguisher) between the real 3-response unlocked `HaShowDirect` /
+  `AntiDosPresentation` prover over uniform `(k_m2, k_z2, k_rv) ∈ (Fin q)^3` and the
+  witness-free simulator `haUnlockedShowSim` over uniform `(s_m2, s_z2, s_rv) ∈ (Fin q)^3`.
 -/
 theorem ha_kvac_unlocked_antidos_shvzk
-    (gens : KvacGens G) (x2_pub x3_g u_p c_m2 nf z_asp : G)
-    (c s_m2 s_z2 s_rv : Scalar q) :
-    let a_z := sub (sub (smul s_z2 x2_pub) (smul s_rv (gen (G := G)))) (smul c z_asp)
-    let a_cm2 := sub (add (smul s_m2 u_p) (smul s_z2 gens.h)) (smul c c_m2)
-    let a_nf := sub (smul s_m2 gens.h_nf) (smul c nf)
-    sub (add (smul s_z2 x2_pub) (smul 0 x3_g)) (smul s_rv (gen (G := G))) = add a_z (smul c z_asp) ∧
-    add (smul s_m2 u_p) (smul s_z2 gens.h) = add a_cm2 (smul c c_m2) ∧
-    smul s_m2 gens.h_nf = add a_nf (smul c nf) := by
-  intro a_z a_cm2 a_nf
-  have h := ha_kvac_show_direct_shvzk_perfect gens x2_pub x3_g u_p c_m2 nf z_asp c s_m2 s_z2 0 s_rv
-  simpa [a_z, a_cm2, a_nf, smul_zero, add_zero] using h
+    (gens : KvacGens G) (x2_pub u_p c_m2 nf z_asp : G)
+    (m2 z2 r_v c : Scalar q)
+    (hZ : z_asp = sub (smul z2 x2_pub) (smul r_v (gen (G := G))))
+    (hCm2 : c_m2 = add (smul m2 u_p) (smul z2 gens.h))
+    (hNf : nf = smul m2 gens.h_nf) :
+    exactDistEq
+      ((finSpace3 q).map fun p =>
+        haUnlockedShowReal gens x2_pub u_p m2 z2 r_v c
+          (finToScalar p.1) (finToScalar p.2.1) (finToScalar p.2.2))
+      ((finSpace3 q).map fun p =>
+        haUnlockedShowSim gens x2_pub u_p c_m2 nf z_asp c
+          (finToScalar p.1) (finToScalar p.2.1) (finToScalar p.2.2)) := by
+  let shift (w : Scalar q) : Fin q → Fin q := fun x => scalarToFin (finToScalar x + w)
+  let unshift (w : Scalar q) : Fin q → Fin q := fun x => scalarToFin (finToScalar x - w)
+  have hLR : ∀ (w : Scalar q) (x : Fin q), unshift w (shift w x) = x := by
+    intro w x
+    dsimp only [shift, unshift]
+    rw [finToScalar_scalarToFin, Scalar.add_sub_cancel, scalarToFin_finToScalar]
+  have hRL : ∀ (w : Scalar q) (x : Fin q), shift w (unshift w x) = x := by
+    intro w x
+    dsimp only [shift, unshift]
+    rw [finToScalar_scalarToFin, Scalar.sub_add_cancel, scalarToFin_finToScalar]
+  exact exactDistEq_of_bijection_prod3 _ _
+    (shift (c * m2)) (unshift (c * m2))
+    (shift (c * z2)) (unshift (c * z2))
+    (shift (c * r_v)) (unshift (c * r_v))
+    (hLR (c * m2)) (hRL (c * m2))
+    (hLR (c * z2)) (hRL (c * z2))
+    (hLR (c * r_v)) (hRL (c * r_v))
+    (fun p => by
+      dsimp only [haUnlockedShowReal, haUnlockedShowSim, shift]
+      rw [finToScalar_scalarToFin, finToScalar_scalarToFin, finToScalar_scalarToFin,
+          hZ, hCm2, hNf]
+      congr 1
+      · exact (ha_pt_sub_shift_cancel (finToScalar p.2.1) (finToScalar p.2.2) c z2 r_v x2_pub gen).symm
+      · exact (ha_pt_shift_cancel (finToScalar p.1) (finToScalar p.2.1) c m2 z2 u_p gens.h).symm
+      · rw [smul_add_scalar, ← smul_mul, add_sub_cancel])
+
+/--
+  **Theorem 14 (`ha_kvac_unlocked_agm_unforgeable`):**
+  AGM unforgeability for the **unlocked** `HaKeyMode::Unlocked` key mode (no locked `Y_k`
+  issuance oracle: `f.t_g = 0`, `∀ k, f.t_y k = 0`, `f.delta_star = 0`):
+  forces `f.v_x3 = 0`, `∀ k, f.v_e1 k = 0`, exact forgery collapse to a unique issuance `k_star`
+  with `f.m1_star = f.m1_iss k_star ∧ f.m2_star = f.m2_iss k_star`, and `∀ k ≠ k_star, f.v_v k = 0`.
+  (Because unlocked keys never invoke `ha_issuer_blind_issue` with `y_pt = Some(_)`, a separate
+  locked key cannot cross-pollinate with unlocked credentials.)
+-/
+theorem ha_kvac_unlocked_agm_unforgeable {Q : Nat}
+    (f : HaKvacAgmForgery q Q)
+    (hUnlockedTg : f.t_g = 0)
+    (hUnlockedTy : ∀ k : Fin Q, f.t_y k = 0)
+    (hUnlockedDelta : f.delta_star = 0)
+    (hDistinct : ∀ j k : Fin Q, f.m2_iss j = f.m2_iss k → j = k)
+    (hId : AgmRawPolyIdentity f)
+    (k_star : Fin Q) (hNZ : f.v_v k_star ≠ 0) :
+    f.v_x3 = 0 ∧
+    (∀ k : Fin Q, f.v_e1 k = 0) ∧
+    f.m1_star = f.m1_iss k_star ∧
+    f.m2_star = f.m2_iss k_star ∧
+    (∀ k : Fin Q, k ≠ k_star → f.v_v k = 0) := by
+  have hCol := ha_kvac_agm_poly_identity_implies_collapsed f hId
+  have hVx3 : f.v_x3 = 0 := by
+    have h := hCol.2.2.2.2.2.2.2.2.2.2.1
+    rw [hUnlockedTg, hUnlockedDelta, Scalar.sub_self] at h
+    exact h
+  have hUnf := ha_kvac_agm_unforgeability_with_e1_tilde f hDistinct hCol k_star hNZ
+  have _ := hUnlockedTy
+  exact ⟨hVx3, hUnf.1, hUnf.2.1, hUnf.2.2.1, hUnf.2.2.2.1⟩
 
 end ArkPrivacy.Oafe.HaKvac

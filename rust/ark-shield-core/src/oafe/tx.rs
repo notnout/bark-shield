@@ -15,10 +15,10 @@ use rand::RngCore;
 
 use crate::ptlc::{
     adaptor_complete, adaptor_pre_sign, adaptor_verify_pre_sig, verify_bip340_with_libsecp256k1,
-    AdaptorPreSig, KeyAggContext,
+    AdaptorPreSig, KeyAggContext, BITCOIN_LOCKTIME_HEIGHT_LIMIT,
 };
 use crate::secp_group::{Point, Scalar, VALUE_BOUND};
-use crate::ws_ark::{p2a_fee_anchor_script, P2TR_DUST_SAT};
+use crate::ws_ark::{estimated_signed_tx_vsize, p2a_fee_anchor_script, P2TR_DUST_SAT};
 
 /// BIP-431 TRUC v3 maximum virtual size for a parent transaction (`tx_round`).
 pub const TRUC_V3_MAX_PARENT_VSIZE: usize = 10_000;
@@ -28,13 +28,7 @@ pub const TRUC_V3_MAX_CHILD_VSIZE: usize = 1_000;
 
 /// Estimated signed virtual size (vB) of a transaction assuming 17 vB P2TR keypath witness per empty input.
 pub fn estimated_signed_vsize(tx: &Transaction) -> usize {
-    let mut wu = tx.weight().to_wu();
-    for inp in &tx.input {
-        if inp.witness.is_empty() {
-            wu = wu.saturating_add(68);
-        }
-    }
-    usize::try_from(wu.div_ceil(4)).unwrap_or(usize::MAX)
+    estimated_signed_tx_vsize(tx)
 }
 
 /// Build an OAFE TRUC v3 `tx_round` with ZERO flat connector outputs:
@@ -125,8 +119,8 @@ impl HarkAdaptorLeafPolicy {
         }
         // Reject duplicate or opposite (negated x-only) keys up front.
         KeyAggContext::aggregate_unique(vec![user_pk, asp_pk])?;
-        if expiry_new == 0 {
-            return Err("HarkAdaptorLeafPolicy expiry_new must be nonzero");
+        if expiry_new == 0 || expiry_new >= BITCOIN_LOCKTIME_HEIGHT_LIMIT {
+            return Err("HarkAdaptorLeafPolicy expiry_new must be a valid block height < 500_000_000");
         }
         if !(P2TR_DUST_SAT..VALUE_BOUND).contains(&amount_sat) {
             return Err("HarkAdaptorLeafPolicy amount_sat out of valid non-dust range");
@@ -141,6 +135,9 @@ impl HarkAdaptorLeafPolicy {
     }
 
     pub fn expiry_script(&self) -> Result<ScriptBuf, &'static str> {
+        if self.expiry_new == 0 || self.expiry_new >= BITCOIN_LOCKTIME_HEIGHT_LIMIT {
+            return Err("HarkAdaptorLeafPolicy expiry_new must be a valid block height < 500_000_000");
+        }
         let asp_x = self.asp_pk.to_xonly_pk().ok_or("invalid asp_pk xonly")?;
         Ok(ScriptBuilder::new()
             .push_int(self.expiry_new as i64)
@@ -260,7 +257,8 @@ pub fn verify_all_leaf_adaptors(
     dest_spks: &[ScriptBuf],
     pre_sigs: &[AdaptorPreSig],
 ) -> bool {
-    if leaves.len() != outpoints.len()
+    if leaves.is_empty()
+        || leaves.len() != outpoints.len()
         || leaves.len() != dest_spks.len()
         || leaves.len() != pre_sigs.len()
     {
@@ -376,8 +374,8 @@ impl OldVtxo {
         if !(P2TR_DUST_SAT..VALUE_BOUND).contains(&amount_sat) {
             return Err("OldVtxo amount_sat out of valid non-dust range");
         }
-        if expiry_old == 0 {
-            return Err("OldVtxo expiry_old must be nonzero");
+        if expiry_old == 0 || expiry_old >= BITCOIN_LOCKTIME_HEIGHT_LIMIT {
+            return Err("OldVtxo expiry_old must be a valid block height < 500_000_000");
         }
         if exit_delta == 0 {
             return Err("OldVtxo exit_delta must be nonzero");

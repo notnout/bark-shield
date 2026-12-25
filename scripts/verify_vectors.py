@@ -28,14 +28,17 @@ Independently verifies all canonical vector families plus adversarial negative t
        + negative tamper tests (`t_hat`, `l_vec`, `commit`, `context`),
      - `AggregatedBulletproof51` (`m = 4`, `820 B` on `secp256k1`): exact 8-round collapsed IPA
        equation over all 4 commitments + negative tamper tests,
-     - `ValueReissueProof` (`wire_reissue_compact_hex`, `1,725 B`): full CMZ14 `Show` Schnorr +
-       `MAC_GGM` algebraic check, `BlindIssueRequest` proof, `OutEq` ElGamal-to-Pedersen proof,
-       `Balance` zero-sum Pedersen conservation proof, AND embedded `BulletproofRange51` check
-       + negative tamper tests,
-     - Independent 9-equation `HonestIssue/v3` NIZK (`verify_honest_issue_nizk`) + negative tampers,
-     - Updated `RoundParams` (`1,782 B`, `RoundParams/v5` committing `ppm_per_1000_blocks`,
-       `vtxo_exit_delta`, and `wakeup_prefix_bits`) & `OutputInclusionReceipt` (`1,593 B`, `OutputReceipt/v3`)
-       SHRINCS height-11 verification.
+     - Unified unlocked `HA-KVAC` `HaReissueRequest` (`wire_reissue_compact_hex`, `1,700 B`):
+       `HaShowHidden` Schnorr + `MAC_GGM` check, `HaBlindIssueRequest` proof, `Ct1PedBind`
+       ElGamal-to-Pedersen proof, `Balance` zero-sum Pedersen conservation proof, AND embedded
+       `AggregatedBulletproof51` check + negative tamper tests,
+     - Unlocked `AntiDosPresentation` (`314 B`, 3-response `HaShowDirect` with `t_pt = None`,
+       `s_delta = 0`, `m1_sats == antidos_epoch`) + negative tamper tests,
+     - Independent 8-equation `OAFE/HonestIssue/v2` NIZK (`_oafe_verify_honest_issue`) + negative tampers,
+     - `RoundParams/v6` (`1,913 B` SHRINCS / `500 B` BIP-340, committing 5-point value & Anti-DoS
+       `HaIssuerPublicParams`, `ppm_per_1000_blocks`, `vtxo_exit_delta`, `wakeup_prefix_bits`,
+       BIP-65 height check `< 500_000_000`, `antidos_epoch < VALUE_BOUND`, distinct `kvac_params`)
+       & `OutputInclusionReceipt` (`1,593 B` SHRINCS / `196 B` BIP-340 OAFE, `OutputReceipt/v3`).
   6. Independent Pure-Python KoalaBear F_{p^5} WHIR-PCS + Transcript + Sumcheck-Transition Verifier
      (`BSPQ` v1 proof; sparse R1CS/LogUp circuit relation `M(r_w)*v_w + pub_coeff*pub_total == sc3_reduced_rhs`
      stays verified by Rust `spartan_whir_verify`; standalone Python check verifies framing, transcript,
@@ -3779,7 +3782,8 @@ def verify_section_5(vectors: Dict[str, object]) -> int:
     ad_pay_hash = ad_r.read_fixed(32)
     ad_show = _oafe_decode_show_direct_body(SECP256K1, ad_r)
     ad_r.ensure_eof()
-    assert ad_epoch == bp["antidos_epoch"] and ad_show["t_pt"] is None and ad_show["s_delta"] == 0
+    assert ad_epoch == bp["antidos_epoch"] and ad_epoch < VALUE_BOUND
+    assert ad_show["m1_sats"] == ad_epoch and ad_show["t_pt"] is None and ad_show["s_delta"] == 0
     ad_ctx = b"BarkShield/LN/AntiDoS/v1" + ad_pay_hash + struct.pack(">Q", ad_epoch)
     assert _oafe_verify_show_direct(SECP256K1, ad_ctx, sk_tuple, pp_dict, ad_show, locked=False)
     # 2 negative checks on AntiDosPresentation: tampered epoch_expiry & injected t_pt
@@ -4451,6 +4455,8 @@ def _verify_round_params_v6(raw: bytes, expected_signer_tag: int) -> Dict[str, o
     fee_per_in = rp.read_u64()
     ppm_per_1000 = rp.read_u64()
     expiry = rp.read_u32()
+    assert 0 < expiry < 500_000_000, "RoundParams/v6 expiry_height must be valid BIP-65 height"
+    assert antidos_epoch < VALUE_BOUND, "RoundParams/v6 antidos_epoch exceeds VALUE_BOUND"
     vtxo_exit_delta = rp.read_u16()
     assert vtxo_exit_delta > 0
     wakeup_prefix_bits = rp.read_u8()
@@ -4460,6 +4466,7 @@ def _verify_round_params_v6(raw: bytes, expected_signer_tag: int) -> Dict[str, o
     assert lock_mode in (1, 2)
     kvac_pp_b = b"".join(rp.read_secp_point_bytes() for _ in range(5))
     ad_pp_b = b"".join(rp.read_secp_point_bytes() for _ in range(5))
+    assert kvac_pp_b != ad_pp_b, "RoundParams/v6 value and Anti-DoS KVAC params must differ"
     signer_tag = rp.read_u8()
     assert signer_tag == expected_signer_tag
     asp_pk = rp.read_bytes()
@@ -4502,6 +4509,7 @@ def _verify_round_params_v6(raw: bytes, expected_signer_tag: int) -> Dict[str, o
         "vtxo_exit_delta": vtxo_exit_delta,
         "wakeup_prefix_bits": wakeup_prefix_bits,
         "asp_pk": asp_pk,
+        "digest": digest,
     }
 
 
@@ -4512,6 +4520,7 @@ def _verify_output_receipt_body_v3(rc: WireReader, asp_pk: bytes, signer_tag: in
     amt = rc.read_u64()
     eph_pk = rc.read_secp_point_bytes()
     nf = rc.read_bytes()
+    assert len(nf) > 0, "OutputReceipt/v3 idempotency_nf must be non-empty"
     sig = rc.read_bytes()
     assert amt >= 330
     assert SECP256K1.decompress(eph_pk) is not None
@@ -4756,7 +4765,7 @@ def _oafe_verify_show_direct(
         return False
     t_pt = sh["t_pt"]
     if locked:
-        if t_pt is None:
+        if t_pt is None or m1_sats < 330:
             return False
     else:
         if t_pt is not None or sh["s_delta"] != 0:
@@ -4898,13 +4907,20 @@ def _oafe_verify_reissue(
     assert public_out_sats < VALUE_BOUND
     if locked:
         assert asp_nonce != b"\x00" * 32
+        assert public_out_sats == 0
     else:
         assert asp_nonce == b"\x00" * 32
     n_in = r.read_u32()
     assert 1 <= n_in <= 16
     inputs = [_oafe_decode_show_hidden(curve, r) for _ in range(n_in)]
+    nf_set = {curve.compress(inp["nullifier"]) for inp in inputs}
+    assert len(nf_set) == len(inputs), "duplicate nullifier inside HaReissueRequest"
     n_out = r.read_u32()
     assert 0 <= n_out <= 4
+    if locked:
+        assert n_out >= 1
+    else:
+        assert public_out_sats > 0 or n_out >= 1
     out_commits = [r.read_point(curve) for _ in range(n_out)]
     n_req = r.read_u32()
     assert n_req == n_out
@@ -5023,30 +5039,75 @@ def _oafe_verify_adaptor_presig(
 def verify_section_8(vectors: Dict[str, object]) -> int:
     t0 = time.perf_counter()
     v = vectors["oafe_ha_kvac_vector"]  # type: ignore[index]
-    ctx = bytes.fromhex(v["round_ctx_hex"])  # type: ignore[index]
+    p1_ctx = bytes.fromhex(v["phase1_ctx_hex"])  # type: ignore[index]
+    p2b_ctx = bytes.fromhex(v["phase2b_ctx_hex"])  # type: ignore[index]
     re_ctx = bytes.fromhex(v["reissue_ctx_hex"])  # type: ignore[index]
+    out_pk_b = bytes.fromhex(v["out_pk_hex"])  # type: ignore[index]
+    eph_pk_b = bytes.fromhex(v["eph_pk_hex"])  # type: ignore[index]
+    ow_sig = bytes.fromhex(v["ownership_sig_hex"])  # type: ignore[index]
     pp = _oafe_decode_pp(SECP256K1, bytes.fromhex(v["issuer_pp_wire_hex"]))  # type: ignore[index]
     sk = tuple(int.from_bytes(bytes.fromhex(v[f"issuer_sk_{k}_hex"]), "big") for k in ("x0", "x1", "x2", "x3"))  # type: ignore[index]
+    # Verify issuer_pp matches issuer_sk (x1_pub, x2_pub, x3_g, x3_h)
+    secp_g, secp_h, _ = kvac_gens(SECP256K1)
+    assert SECP256K1.smul(sk[1], secp_h) == pp["x1_pub"]
+    assert SECP256K1.smul(sk[2], secp_h) == pp["x2_pub"]
+    assert SECP256K1.smul(sk[3], secp_g) == pp["x3_g"]
+    assert SECP256K1.smul(sk[3], secp_h) == pp["x3_h"]
+
+    # Section 8 accountability: RoundParams/v6 (500 B BIP-340), OutputInclusionReceipt (196 B), EquivocationFraudProof (418 B Proposal/v4)
+    rp8_raw = bytes.fromhex(v["round_params_wire_hex"])  # type: ignore[index]
+    assert len(rp8_raw) == 500
+    rp8 = _verify_round_params_v6(rp8_raw, expected_signer_tag=1)
+    rp8_digest = rp8["digest"]  # type: ignore[assignment]
+    assert p1_ctx == b"OAFE/Phase1/v1/" + rp8_digest  # type: ignore[operator]
+    assert re_ctx == b"OAFE/Phase2a/v1/" + rp8_digest  # type: ignore[operator]
+    assert p2b_ctx == b"OAFE/Phase2b/OutBind/v1/" + rp8_digest + out_pk_b + eph_pk_b  # type: ignore[operator]
 
     r_req = WireReader(bytes.fromhex(v["blind_issue_req_wire_hex"]), framed=True)  # type: ignore[index]
     req1 = _oafe_decode_req(SECP256K1, r_req)
     r_req.ensure_eof()
-    assert _oafe_verify_blind_req(SECP256K1, ctx, req1)
+    assert _oafe_verify_blind_req(SECP256K1, p1_ctx, req1)
 
     resp1 = _oafe_decode_resp(SECP256K1, bytes.fromhex(v["blind_issue_resp_wire_hex"]))  # type: ignore[index]
-    assert _oafe_verify_honest_issue(SECP256K1, ctx, pp, req1, resp1, True)
+    assert _oafe_verify_honest_issue(SECP256K1, p1_ctx, pp, req1, resp1, True)
 
     sh1 = _oafe_decode_show_direct(SECP256K1, bytes.fromhex(v["show_direct_wire_hex"]))  # type: ignore[index]
-    assert _oafe_verify_show_direct(SECP256K1, ctx, sk, pp, sh1)
+    assert _oafe_verify_show_direct(SECP256K1, p2b_ctx, sk, pp, sh1)
 
-    # Verify 1->2 OafeReissue with AggregatedBulletproof51 & ct1-Pedersen DLog bind
+    # Verify 1->2 OafeReissue with AggregatedBulletproof51, ct1-Pedersen DLog bind, merge_weight T_comb & reissue_resp0!
     re_raw = bytes.fromhex(v["reissue_1to2_req_wire_hex"])  # type: ignore[index]
     re_obj = _oafe_verify_reissue(SECP256K1, re_ctx, sk, pp, re_raw)
+    t_pts_in = [inp["t_pt"] for inp in re_obj["inputs"]]  # type: ignore[index]
+    t_comb_exp = None
+    in_pts_bytes = b"".join(SECP256K1.compress(tp) for tp in t_pts_in)
+    for i, tp in enumerate(t_pts_in):
+        w_i = SECP256K1.hash_to_scalar(
+            "BarkShield/OAFE/MergeWeight/v1",
+            [
+                struct.pack(">I", len(b"secp256k1")),
+                b"secp256k1",
+                re_obj["asp_nonce"],  # type: ignore[list-item]
+                struct.pack(">I", i),
+                struct.pack(">I", len(t_pts_in)),
+                in_pts_bytes,
+            ],
+        )
+        t_comb_exp = SECP256K1.add(t_comb_exp, SECP256K1.smul(w_i, tp))
+    assert SECP256K1.compress(t_comb_exp) == bytes.fromhex(v["reissue_t_comb_hex"])  # type: ignore[index]
+    re_resp0 = _oafe_decode_resp(SECP256K1, bytes.fromhex(v["reissue_resp0_wire_hex"]))  # type: ignore[index]
+    assert re_resp0["y_pt"] == t_comb_exp and not re_resp0["prove_y_dlog"] and re_resp0["s_y"] == 0
+    re_out0_ctx = re_ctx + b"out" + struct.pack(">I", 0)
+    assert _oafe_verify_honest_issue(
+        SECP256K1, re_out0_ctx, pp, re_obj["out_reqs"][0], re_resp0, expect_y_dlog=False, expect_y_pt_present=True  # type: ignore[index]
+    )
 
-    # Zero-connector TRUC v3 tx_round == 154 vB
-    rtx = parse_btc_tx(bytes.fromhex(v["round_tx_hex"]))  # type: ignore[index]
+    # Zero-connector TRUC v3 tx_round signed vsize computed directly from parsed round_tx_hex (154 vB)
+    rtx_raw = bytes.fromhex(v["round_tx_hex"])  # type: ignore[index]
+    rtx = parse_btc_tx(rtx_raw)
     assert rtx["version"] == 3 and len(rtx["inputs"]) == 1 and len(rtx["outputs"]) == 2
-    assert v["round_tx_signed_vsize"] == 154  # type: ignore[index]
+    rtx_wu = len(rtx_raw) * 4 + 68 * len(rtx["inputs"])
+    rtx_signed_vsize = (rtx_wu + 3) // 4
+    assert rtx_signed_vsize == 154 and v["round_tx_signed_vsize"] == 154  # type: ignore[index]
 
     # HarkAdaptorLeafPolicy + BIP-341 Tapscript sighash + AdaptorPreSig + completed libsecp256k1 claim sigs
     rl = WireReader(bytes.fromhex(v["leaf_wire_hex"]), framed=True)  # type: ignore[index]
@@ -5087,7 +5148,9 @@ def verify_section_8(vectors: Dict[str, object]) -> int:
     rps = WireReader(bytes.fromhex(v["leaf_pre_sig_wire_hex"]), framed=True)  # type: ignore[index]
     l_rp = rps.read_secp_point()
     l_stilde = rps.read_scalar(SECP256K1)
-    l_par_odd = rps.read_u8() == 1
+    l_par_u8 = rps.read_u8()
+    assert l_par_u8 in (0, 1), "AdaptorPreSig parity_odd must be 0 or 1"
+    l_par_odd = l_par_u8 == 1
     l_rx = rps.read_fixed(32)
     rps.ensure_eof()
     assert _oafe_verify_adaptor_presig(l_apk[0].to_bytes(32, "big"), l_tpt, claim_sh, l_rp, l_stilde, l_par_odd, l_rx)
@@ -5098,13 +5161,30 @@ def verify_section_8(vectors: Dict[str, object]) -> int:
 
     # OldVtxo + BIP-341 keypath forfeit sighash + ForfeitWalEntry + y_batch extraction
     ro = WireReader(bytes.fromhex(v["old_vtxo_wire_hex"]), framed=True)  # type: ignore[index]
-    _old_op = ro.read_outpoint()
+    old_op_txid, old_op_vout = ro.read_outpoint()
     old_amt = ro.read_u64()
     old_upk = ro.read_secp_point()
     old_apk = ro.read_secp_point()
-    _old_exp = ro.read_u32()
+    old_exp = ro.read_u32()
     old_delta = ro.read_u16()
     ro.ensure_eof()
+    assert 0 < old_exp < 500_000_000
+    # Verify Phase-1 BIP-340 ownership attestation ("BarkShield/OAFE/InputAttest/v1")
+    ow_digest = tagged_hash(
+        "BarkShield/OAFE/InputAttest/v1",
+        [
+            rp8_digest,  # type: ignore[list-item]
+            old_op_txid,
+            struct.pack(">I", old_op_vout),
+            struct.pack(">Q", old_amt),
+            struct.pack(">H", old_delta),
+            struct.pack(">I", old_exp),
+            SECP256K1.compress(old_upk),
+            SECP256K1.compress(old_apk),
+            SECP256K1.compress(req1["user_pk"]),
+        ],
+    )
+    assert bip340_verify(old_upk[0].to_bytes(32, "big"), ow_digest, ow_sig), "OAFE InputAttest/v1 sig invalid!"
     exit_script = (
         encode_script_int_push(old_delta)
         + bytes([0xB2, 0x75, 0x20])
@@ -5126,7 +5206,9 @@ def verify_section_8(vectors: Dict[str, object]) -> int:
     w_ypt = rwal.read_secp_point()
     w_rp = rwal.read_secp_point()
     w_stilde = rwal.read_scalar(SECP256K1)
-    w_par_odd = rwal.read_u8() == 1
+    w_par_u8 = rwal.read_u8()
+    assert w_par_u8 in (0, 1), "ForfeitWalEntry parity_odd must be 0 or 1"
+    w_par_odd = w_par_u8 == 1
     w_rx = rwal.read_fixed(32)
     rwal.ensure_eof()
     ff_sig = bytes.fromhex(v["forfeit_final_sig_hex"])  # type: ignore[index]
@@ -5143,6 +5225,11 @@ def verify_section_8(vectors: Dict[str, object]) -> int:
     p521_ctx = bytes.fromhex(vp["ctx_hex"])  # type: ignore[index]
     p521_pp = _oafe_decode_pp(NIST_P521, bytes.fromhex(vp["issuer_pp_wire_hex"]))  # type: ignore[index]
     p521_sk = tuple(int.from_bytes(bytes.fromhex(vp[f"issuer_sk_{k}_hex"]), "big") for k in ("x0", "x1", "x2", "x3"))  # type: ignore[index]
+    p521_g, p521_h, _ = kvac_gens(NIST_P521)
+    assert NIST_P521.smul(p521_sk[1], p521_h) == p521_pp["x1_pub"]
+    assert NIST_P521.smul(p521_sk[2], p521_h) == p521_pp["x2_pub"]
+    assert NIST_P521.smul(p521_sk[3], p521_g) == p521_pp["x3_g"]
+    assert NIST_P521.smul(p521_sk[3], p521_h) == p521_pp["x3_h"]
     rp_req = WireReader(bytes.fromhex(vp["blind_issue_req_wire_hex"]), framed=True)  # type: ignore[index]
     p521_req = _oafe_decode_req(NIST_P521, rp_req)
     rp_req.ensure_eof()
@@ -5152,10 +5239,6 @@ def verify_section_8(vectors: Dict[str, object]) -> int:
     p521_sh = _oafe_decode_show_direct(NIST_P521, bytes.fromhex(vp["show_direct_wire_hex"]))  # type: ignore[index]
     assert _oafe_verify_show_direct(NIST_P521, p521_ctx, p521_sk, p521_pp, p521_sh)
 
-    # Section 8 accountability: RoundParams/v6 (500 B BIP-340), OutputInclusionReceipt (196 B), EquivocationFraudProof (418 B Proposal/v4)
-    rp8_raw = bytes.fromhex(v["round_params_wire_hex"])  # type: ignore[index]
-    assert len(rp8_raw) == 500
-    rp8 = _verify_round_params_v6(rp8_raw, expected_signer_tag=1)
     rc8_raw = bytes.fromhex(v["receipt_wire_hex"])  # type: ignore[index]
     assert len(rc8_raw) == 196
     _verify_output_receipt_v3(rc8_raw, rp8["asp_pk"], signer_tag=1)  # type: ignore[arg-type]
@@ -5163,28 +5246,33 @@ def verify_section_8(vectors: Dict[str, object]) -> int:
     assert len(fr8_raw) == 418
     assert _verify_equivocation_fraud_proof(fr8_raw, rp8["asp_pk"], signer_tag=1)  # type: ignore[arg-type]
 
-    # 10 negative tamper checks
+    # Negative tamper checks
     neg = 0
     for fld in ("s_r_iss", "s_asp", "s_x3"):
         bad = dict(resp1)
         bad[fld] = (bad[fld] + 1) % SECP_N or 1
-        assert not _oafe_verify_honest_issue(SECP256K1, ctx, pp, req1, bad, True)
+        assert not _oafe_verify_honest_issue(SECP256K1, p1_ctx, pp, req1, bad, True)
         neg += 1
     # e1_tilde inflation / substitution rejected
     bad_e1 = dict(resp1)
     bad_e1["e1_tilde"] = SECP256K1.add(resp1["e1_tilde"], SECP256K1.G)
-    assert not _oafe_verify_honest_issue(SECP256K1, ctx, pp, req1, bad_e1, True)
+    assert not _oafe_verify_honest_issue(SECP256K1, p1_ctx, pp, req1, bad_e1, True)
     neg += 1
     # Tampered ShowDirect.t_pt rejected
     bad_sh = dict(sh1)
     bad_sh["t_pt"] = SECP256K1.add(sh1["t_pt"], SECP256K1.G)
-    assert not _oafe_verify_show_direct(SECP256K1, ctx, sk, pp, bad_sh)
+    assert not _oafe_verify_show_direct(SECP256K1, p2b_ctx, sk, pp, bad_sh)
+    neg += 1
+    # Tor-exit substitution (mutated out_pk / eph_pk in phase2b_ctx) rejected
+    atk_pk = SECP256K1.compress(SECP256K1.add(SECP256K1.decompress(out_pk_b), SECP256K1.G))
+    bad_p2b_ctx = b"OAFE/Phase2b/OutBind/v1/" + rp8_digest + atk_pk + eph_pk_b  # type: ignore[operator]
+    assert not _oafe_verify_show_direct(SECP256K1, bad_p2b_ctx, sk, pp, sh1)
     neg += 1
     # Rogue Phase-2a prove_y_dlog=false with s_y != 0 rejected
     bad_sy = dict(resp1)
     bad_sy["prove_y_dlog"] = False
     bad_sy["s_y"] = 1
-    assert not _oafe_verify_honest_issue(SECP256K1, ctx, pp, req1, bad_sy, False)
+    assert not _oafe_verify_honest_issue(SECP256K1, p1_ctx, pp, req1, bad_sy, False)
     neg += 1
     # Tampered OafeReissue out_bind_resp rejected (exact offset before 1-byte rp_flag + length-prefixed bp_raw + bal_chal + bal_resp)
     bad_br = bytearray(re_raw)

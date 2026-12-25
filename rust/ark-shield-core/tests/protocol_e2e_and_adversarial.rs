@@ -110,14 +110,14 @@ fn run_generic_kvac_lifecycle_and_attacks<G: PrimeGroup>(seed: u64) {
     )
     .unwrap();
     let chg_show = ha_build_show_unlocked(&mut rng, &pp, &chg_cred1, ctx).unwrap();
-    assert!(ha_verify_show_direct(&sk, &chg_show, ctx));
+    assert!(ha_verify_show_direct(&sk, &chg_show, false, ctx));
 
     // 5. Adversarial test: Forged / tampered MAC (ROS-style linear combination forgery attempt)
     let mut forged_cred = cred1.clone();
     forged_cred.v = forged_cred.v.add(G::Point::GENERATOR);
     let forged_show = ha_build_show_unlocked(&mut rng, &pp, &forged_cred, ctx).unwrap();
     assert!(
-        !ha_verify_show_direct(&sk, &forged_show, ctx),
+        !ha_verify_show_direct(&sk, &forged_show, false, ctx),
         "{}: Forged HA-KVAC MAC MUST be rejected!",
         G::NAME
     );

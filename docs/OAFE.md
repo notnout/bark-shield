@@ -35,11 +35,13 @@ U = b * G
 V = (x0 + x1 * m1 + x2 * m2) * U + x3 * lock_point
 ```
 
-Security hardenings built into `ark-shield-core::oafe::ha_kvac`:
+Security hardenings built into `ark-shield-core::kvac` & `ark-shield-core::oafe::round`:
 - **Fresh ElGamal re-randomization (`r_iss`)** in `E1_tilde` and `E2_tilde` blocks `e1_tilde` linear inflation.
 - **Issuer-additive nullifier shift (`s_asp != 0`)** (`m2 = nu + s_asp mod q`) blocks sibling-credential subtraction.
+- **Key-mode isolation (`HaKeyMode::{Locked, Unlocked}`):** locked OAFE keys refuse unlocked issuance/verify and vice versa; `ha_verify_show_direct` takes explicit `expect_locked: bool`.
 - **Explicit `prove_y_dlog` & 8-eq `HonestIssueProof`** binds global `X3_g / X3_h` and optional `dlog_G(Y_batch)`; Phase 2a requires `s_y == 0` and exact `resp.y_pt == expected_lock_point`.
 - **Additive adaptor blinding (`T = z * lock_point + delta * G`)** + Pedersen `C_V` blinding (`r_v * G`) gives exact 0-bit post-extraction unlinkability.
+- **Stateful `OafePhase` barriers & context binding:** enforces `CollectingInputs -> CollectingOutputs -> ProposalPublished -> Finalized`, `min_anon_set`, `MAX_ROUND_ITEMS`, signed `fee_per_input_sat` (`ppm_per_1000_blocks == 0`), BIP-340 input ownership proofs (`BarkShield/OAFE/InputAttest/v1`), output-bound `phase2b_context_for_output(out_pk, eph_pk)`, idempotent Phase-2a/2b retry caches, proposal freeze before Phase 3/4, BIP-65 height limits (`< 500_000_000`), and `asp_sweep_spk`-bound verify-before-consume Phase-4 sessions.
 - **Stateful single-use `asp_nonce`** derives anti-cancellation merge weights (`BarkShield/OAFE/MergeWeight/v1`).
 - **Strict input validation & `Drop` zeroization:** rejects identity points, `user_pk` in `{H, H_nf}`, revealed-`m1` with `resp_m1 != 0`, out-of-range amounts `>= VALUE_BOUND`, and `V == O`.
 
@@ -109,21 +111,21 @@ Measured in release mode on pure-Rust reference `secp_group` (`cargo run --locke
 
 | Round `N` | OAFE `tx_round` | Flat Conn `tx_round` | Saved L1 vB | Phase 1-4 Total (Ref Rust) | Latency / User | 3-Try @ 1% Dropout |
 | ---: | ---: | ---: | ---: | ---: | ---: | :--- |
-| `32` | **`154 vB`** | `1,530 vB` | `-1,376 vB` | `308.4 ms` | `9.64 ms` | Conn `98.11%` vs **OAFE `100%`** |
-| `64` | **`154 vB`** | `2,906 vB` | `-2,752 vB` | `615.6 ms` | `9.62 ms` | Conn interactive vs **OAFE `100%`** |
-| `128` | **`154 vB`** | `5,658 vB` | `-5,504 vB` | `1,232.4 ms` | `9.63 ms` | Conn interactive vs **OAFE `100%`** |
-| `500` | **`154 vB`** | `21,654 vB` | `-21,500 vB` | `4,835.1 ms` | `9.67 ms` | Conn `2.06%` vs **OAFE `100%`** |
+| `32` | **`154 vB`** | `1,530 vB` | `-1,376 vB` | `375.7 ms` | `11.74 ms` | Conn `98.11%` vs **OAFE `100%`** |
+| `64` | **`154 vB`** | `2,906 vB` | `-2,752 vB` | `693.8 ms` | `10.84 ms` | Conn interactive vs **OAFE `100%`** |
+| `128` | **`154 vB`** | `5,658 vB` | `-5,504 vB` | `1,509.3 ms` | `11.79 ms` | Conn interactive vs **OAFE `100%`** |
+| `500` | **`154 vB`** | `21,654 vB` | `-21,500 vB` | `5,832.2 ms` | `11.66 ms` | Conn `2.06%` vs **OAFE `100%`** |
 
-*Note on constant-time performance:* `ark-shield-core` uses variable-time pure-Rust `secp_group` reference arithmetic (`~9.6 ms/user`). Delegating secret scalar multiplication to constant-time `libsecp256k1` / `k256` lowers Phase 1-4 latency to `~2.2 ms/user` (`~1.1 s` at `N = 500`, measured in the standalone `libsecp256k1` prototype).
+*Note on constant-time performance:* `ark-shield-core` uses variable-time pure-Rust `secp_group` reference arithmetic (`~10.8–11.8 ms/user` incl. Phase-1 BIP-340 ownership attestations and `OutputInclusionReceipt` signing). Delegating secret scalar multiplication to constant-time `libsecp256k1` / `k256` lowers Phase 1-4 latency to `~2.2 ms/user` (`~1.1 s` at `N = 500`, measured in the standalone `libsecp256k1` prototype).
 
 Exact `BSHW\x01` framed wire sizes (`secp256k1`):
 - `HaBlindIssueRequest`: **`395 B`**
-- `HaBlindIssueResponse`: **`557 B`**
-- `HaShowDirect`: **`338 B`**
-- `OafeReissueRequest` (`1 -> 2` incl. `AggregatedBulletproof51` + `ct1`-Pedersen bind): **`2,276 B`** (`1,114 B` responses, `72.26 ms` prove+verify on ref Rust)
+- `HaBlindIssueResponse`: **`558 B`**
+- `HaShowDirect`: **`339 B`** (locked) / **`274 B`** (unlocked)
+- `OafeReissueRequest` (`1 -> 2` incl. `AggregatedBulletproof51` + `ct1`-Pedersen bind): **`2,286 B`** (`1,116 B` responses, `83.12 ms` prove+verify on ref Rust)
 - `AdaptorPreSig`: **`103 B`**
 - `ForfeitWalEntry`: **`204 B`**
-- Direct `1 -> 1` core (framed Phase 1 + 2b + raw `162 B` Phase 4): **`1,452 B/user`** (`1,290 B` framed Phase 1 + 2b)
+- Direct `1 -> 1` core (framed Phase 1 + 2b + raw `162 B` Phase 4): **`1,454 B/user`** (`1,292 B` framed Phase 1 + 2b)
 
 ---
 
@@ -143,7 +145,7 @@ Exact `BSHW\x01` framed wire sizes (`secp256k1`):
 
 ---
 
-## 5. Pure Lean 4 Dependency Graph (22 Audited Declarations)
+## 5. Pure Lean 4 Dependency Graph (28 Audited Declarations)
 
 ```mermaid
 flowchart TD
@@ -163,10 +165,10 @@ flowchart TD
   end
   style EXIST fill:none,stroke:#868e96
 
-  subgraph OAFE_LEAN["OAFE Pure Lean 4 Modules (22 Audited Decls)"]
-    O_HK["◐ OafeHaKvac.lean (12)<br/>completeness, 8-eq extract, Show iff, SHVZK,<br/>0-bit bijection, raw AGM collapse, merge 1/q, nf bound"]:::part
-    O_AD["✓ OafeAdaptor.lean (4)<br/>leaf adaptor, multi-hop affine,<br/>tweaked MuSig2 extract, Expiry-Guard"]:::done
-    O_RS["✓ OafeRoundSafety.lean (6)<br/>breaks deadlock, partial-merge fix,<br/>ToyGroup SECP_N & P521_N, raw AGM SECP_N & P521_N"]:::done
+  subgraph OAFE_LEAN["OAFE Pure Lean 4 Modules (28 Audited Decls)"]
+    O_HK["◐ OafeHaKvac.lean (16)<br/>completeness, 8-eq extract, Show iff (delta*G),<br/>exactDistEq unlocked SHVZK, unlocked AGM, 0-bit bijection, merge 1/q"]:::part
+    O_AD["✓ OafeAdaptor.lean (4)<br/>leaf adaptor, multi-hop affine,<br/>tweaked MuSig2 extract, BIP-65 Expiry-Guard"]:::done
+    O_RS["✓ OafeRoundSafety.lean (8)<br/>breaks deadlock, partial-merge fix, OafeCoordState,<br/>ToyGroup SECP_N & P521_N, raw AGM SECP_N & P521_N"]:::done
   end
   style OAFE_LEAN fill:none,stroke:#868e96
 

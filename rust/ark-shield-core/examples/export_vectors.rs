@@ -1064,15 +1064,27 @@ fn main() {
         12,
     )
     .unwrap();
+    let oafe_p1_ctx = oafe_coord.phase1_context();
     let (oafe_req1, oafe_st1, _) = ha_create_blind_issue_request::<Secp256k1Group, _>(
         &mut oafe_rng,
         50_000,
         true,
-        oafe_round_ctx,
+        &oafe_p1_ctx,
     )
     .unwrap();
+    let oafe_ow_sigs = ark_shield_core::oafe::round::sign_oafe_input_attestations(
+        &oafe_coord.params.digest(),
+        std::slice::from_ref(&oafe_old),
+        oafe_u_sk,
+        &oafe_req1.user_pk,
+    );
     let (oafe_batch_id, oafe_resp1) = oafe_coord
-        .phase1_register_batch(&mut oafe_rng, vec![oafe_old.clone()], &oafe_req1)
+        .phase1_register_batch(
+            &mut oafe_rng,
+            vec![oafe_old.clone()],
+            &oafe_ow_sigs,
+            &oafe_req1,
+        )
         .unwrap();
     let oafe_y_pt = oafe_coord.batches[&oafe_batch_id].y_pt;
     let oafe_cred1 = ha_user_verify_and_unblind(
@@ -1086,14 +1098,15 @@ fn main() {
         Scalar::ONE,
         Scalar::ZERO,
         Some(oafe_batch_id),
-        oafe_round_ctx,
+        &oafe_p1_ctx,
     )
     .unwrap();
-    let (oafe_show, oafe_alpha_out, oafe_beta_out) =
-        ha_build_show_direct(&mut oafe_rng, &oafe_coord.issuer_pp, &oafe_cred1, oafe_round_ctx)
-            .unwrap();
-    let oafe_out_pk = Point::GENERATOR.smul(Scalar::random(&mut oafe_rng));
+    let oafe_out_pk = oafe_u_pk;
     let oafe_eph_pk = Point::GENERATOR.smul(Scalar::random(&mut oafe_rng));
+    let oafe_p2b_ctx = oafe_coord.phase2b_context_for_output(oafe_out_pk, oafe_eph_pk);
+    let (oafe_show, oafe_alpha_out, oafe_beta_out) =
+        ha_build_show_direct(&mut oafe_rng, &oafe_coord.issuer_pp, &oafe_cred1, &oafe_p2b_ctx)
+            .unwrap();
     let oafe_rcpt = oafe_coord
         .phase2b_register_output(&mut oafe_rng, &oafe_show, oafe_out_pk, oafe_eph_pk)
         .unwrap();
@@ -1126,8 +1139,9 @@ fn main() {
     let oafe_fraud_wire_hex = hex_encode(&oafe_fraud.to_wire_bytes());
 
     // Phase 2a: 1->2 OafeReissue vector (verified against fresh coordinator nonce without mutating Phase-2b nullifier).
-    let oafe_re_nonce = oafe_coord.phase2a_issue_reissue_nonce(&mut oafe_rng);
-    let oafe_re_ctx = b"BarkShield-OAFE-Reissue-Vec-v1";
+    let oafe_re_nonce = oafe_coord.phase2a_issue_reissue_nonce(&mut oafe_rng).unwrap();
+    let oafe_re_ctx_vec = oafe_coord.phase2a_context();
+    let oafe_re_ctx = oafe_re_ctx_vec.as_slice();
     let (oafe_re_req1, oafe_re_st1, _) = ha_create_blind_issue_request::<Secp256k1Group, _>(
         &mut oafe_rng,
         50_000,
@@ -1160,7 +1174,7 @@ fn main() {
         oafe_re_ctx,
     )
     .unwrap();
-    let (oafe_reissue_req, _) = ha_build_reissue_request(
+    let (oafe_reissue_req, oafe_reissue_st) = ha_build_reissue_request(
         &mut oafe_rng,
         &oafe_coord.issuer_pp,
         oafe_re_nonce,
@@ -1169,8 +1183,18 @@ fn main() {
         oafe_re_ctx,
     )
     .unwrap();
+    let oafe_reissue_resps = oafe_coord
+        .phase2a_process_reissue(&mut oafe_rng, &oafe_reissue_req)
+        .unwrap();
 
-    // Phase 3: Zero-connector TRUC v3 tx_round + HarkAdaptorLeafPolicy + AdaptorPreSig.
+    // Phase 3: Publish proposal (freezes Phase 2), then zero-connector TRUC v3 tx_round + HarkAdaptorLeafPolicy + AdaptorPreSig.
+    let _oafe_honest_prop_sig = oafe_coord
+        .phase3_publish_proposal(
+            &mut oafe_rng,
+            Txid::from_byte_array([0x40; 32]),
+            Txid::from_byte_array([0x49; 32]),
+        )
+        .unwrap();
     let oafe_round_tx = build_oafe_round_tx(
         OutPoint {
             txid: Txid::from_byte_array([0x40; 32]),
@@ -1254,7 +1278,7 @@ fn main() {
     // Deterministic NIST P-521 HA-KVAC Phase 1 + Phase 2b ShowDirect vector.
     let oafe_p521_ctx = b"BarkShield-OAFE-P521-Vec-v1";
     let oafe_p521_gens = KvacGens::<P521Group>::standard();
-    let oafe_p521_sk = HaIssuerSecretKey::<P521Group>::random(&mut oafe_rng);
+    let oafe_p521_sk = HaIssuerSecretKey::<P521Group>::random_locked(&mut oafe_rng);
     let oafe_p521_pp = oafe_p521_sk.public_params(&oafe_p521_gens);
     let oafe_p521_y = P521Scalar::random(&mut oafe_rng);
     let oafe_p521_y_pt = P521Point::GENERATOR.smul(oafe_p521_y);
@@ -1590,7 +1614,12 @@ fn main() {
   }},
   "oafe_ha_kvac_vector": {{
     "round_ctx_hex": "{oafe_round_ctx_hex}",
+    "phase1_ctx_hex": "{oafe_p1_ctx_hex}",
+    "phase2b_ctx_hex": "{oafe_p2b_ctx_hex}",
     "reissue_ctx_hex": "{oafe_re_ctx_hex}",
+    "out_pk_hex": "{oafe_out_pk_hex}",
+    "eph_pk_hex": "{oafe_eph_pk_hex}",
+    "ownership_sig_hex": "{oafe_ow_sig_hex}",
     "user_pk_hex": "{oafe_u_pk_hex}",
     "asp_pk_hex": "{oafe_asp_pk_hex}",
     "issuer_pp_wire_hex": "{oafe_pp_wire_hex}",
@@ -1602,6 +1631,8 @@ fn main() {
     "blind_issue_resp_wire_hex": "{oafe_resp1_wire_hex}",
     "show_direct_wire_hex": "{oafe_show_wire_hex}",
     "reissue_1to2_req_wire_hex": "{oafe_reissue_req_wire_hex}",
+    "reissue_resp0_wire_hex": "{oafe_reissue_resp0_wire_hex}",
+    "reissue_t_comb_hex": "{oafe_reissue_t_comb_hex}",
     "round_tx_hex": "{oafe_round_tx_hex}",
     "round_tx_signed_vsize": 154,
     "leaf_wire_hex": "{oafe_leaf_wire_hex}",
@@ -1811,8 +1842,13 @@ fn main() {
         arb_e9800_cq = arb_exact_9800.change_quarantined.unwrap(),
         arb_e9800_burn = arb_exact_9800.phase2_unredeemed_burn_sat,
         arb_exact_9800_pairs = arb_exact_9800_pairs,
-        oafe_round_ctx_hex = hex_encode(oafe_round_ctx),
+        oafe_round_ctx_hex = hex_encode(&oafe_coord.round_ctx),
+        oafe_p1_ctx_hex = hex_encode(&oafe_p1_ctx),
+        oafe_p2b_ctx_hex = hex_encode(&oafe_p2b_ctx),
         oafe_re_ctx_hex = hex_encode(oafe_re_ctx),
+        oafe_out_pk_hex = hex_encode(&oafe_out_pk.to_compressed_bytes()),
+        oafe_eph_pk_hex = hex_encode(&oafe_eph_pk.to_compressed_bytes()),
+        oafe_ow_sig_hex = hex_encode(oafe_ow_sigs[0].as_ref()),
         oafe_u_pk_hex = hex_encode(&oafe_u_pk.to_compressed_bytes()),
         oafe_asp_pk_hex = hex_encode(&oafe_coord.asp_pk.to_compressed_bytes()),
         oafe_pp_wire_hex = hex_encode(&oafe_coord.issuer_pp.to_wire_bytes()),
@@ -1824,6 +1860,8 @@ fn main() {
         oafe_resp1_wire_hex = hex_encode(&oafe_resp1.to_wire_bytes()),
         oafe_show_wire_hex = hex_encode(&oafe_show.to_wire_bytes()),
         oafe_reissue_req_wire_hex = hex_encode(&oafe_reissue_req.to_wire_bytes()),
+        oafe_reissue_resp0_wire_hex = hex_encode(&oafe_reissue_resps[0].to_wire_bytes()),
+        oafe_reissue_t_comb_hex = hex_encode(&oafe_reissue_st.expected_t_comb.to_compressed_bytes()),
         oafe_round_tx_hex = hex_encode(&btc_serialize(&oafe_round_tx)),
         oafe_leaf_wire_hex = hex_encode(&oafe_leaf.to_wire_bytes()),
         oafe_leaf_op_txid_hex = hex_encode(&oafe_leaf_op.txid.to_byte_array()),

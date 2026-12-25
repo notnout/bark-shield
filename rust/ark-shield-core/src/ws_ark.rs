@@ -29,6 +29,7 @@ pub use crate::ptlc::sign_bip340;
 use crate::ptlc::{
     bip340_challenge, musig2_effective_nonce, normalize_even_y, verify_bip340_with_libsecp256k1,
     KeyAggContext, LockMode, MuSig2AggNonce, MuSig2PubNonce, MuSig2SecNonce, Parity,
+    BITCOIN_LOCKTIME_HEIGHT_LIMIT,
 };
 use crate::secp_group::{tagged_hash, Point, Scalar, MAX_ROUND_ITEMS, VALUE_BOUND};
 use crate::session::bark_adapter::{ConnectorGateOutcome, InteractiveConnectorForfeitGate};
@@ -273,7 +274,7 @@ pub enum RoundPhase {
 
 /// Phase-0 publicly signed `RoundParams` (crypto-agile over `G: PrimeGroup` and `S: ReceiptSigner`).
 ///
-/// Cryptographically commits (`BarkShield/WS-Ark/RoundParams/v5`):
+/// Cryptographically commits (`BarkShield/WS-Ark/RoundParams/v6`):
 /// - Round-scoped value KVAC params (`kvac_params`) AND epoch-scoped Anti-DoS KVAC params
 ///   (`antidos_kvac_params`, `antidos_epoch`),
 /// - Full `RefreshFees` schedule (`fee_per_input_sat`, `ppm_per_1000_blocks`),
@@ -334,6 +335,15 @@ impl<G: PrimeGroup> RoundParams<G> {
 
     pub fn verify_asp_sig<S: ReceiptSigner>(&self) -> bool {
         if self.vtxo_exit_delta == 0 || !matches!(self.wakeup_prefix_bits, 6 | 8 | 10 | 12) {
+            return false;
+        }
+        if self.expiry_height == 0 || self.expiry_height >= BITCOIN_LOCKTIME_HEIGHT_LIMIT {
+            return false;
+        }
+        if self.antidos_epoch >= VALUE_BOUND {
+            return false;
+        }
+        if self.kvac_params == self.antidos_kvac_params {
             return false;
         }
         if self.kvac_params.has_identity() || self.antidos_kvac_params.has_identity() {
@@ -1275,14 +1285,26 @@ impl<G: PrimeGroup, S: ReceiptSigner> WsArkCoordinator<G, S> {
         if vtxo_exit_delta == 0 {
             return Err("RoundParams vtxo_exit_delta must be non-zero");
         }
+        if expiry_height == 0 || expiry_height >= BITCOIN_LOCKTIME_HEIGHT_LIMIT {
+            return Err("RoundParams expiry_height must be a valid block height < 500_000_000");
+        }
+        if antidos_epoch >= VALUE_BOUND {
+            return Err("RoundParams antidos_epoch exceeds 51-bit VALUE_BOUND");
+        }
+        if kvac_antidos_sk.mode != crate::kvac::HaKeyMode::Unlocked {
+            return Err("WsArkCoordinator antidos key must use HaKeyMode::Unlocked");
+        }
         if !matches!(wakeup_prefix_bits, 6 | 8 | 10 | 12) {
             return Err("RoundParams wakeup_prefix_bits must be one of {6, 8, 10, 12}");
         }
         let gens = KvacGens::<G>::standard();
         let (_, asp_l1_pk, asp_l1_xonly, _) = normalize_even_y(asp_l1_secret)?;
-        let kvac_value_sk = HaIssuerSecretKey::<G>::random(rng);
+        let kvac_value_sk = HaIssuerSecretKey::<G>::random_unlocked(rng);
         let kvac_params = kvac_value_sk.public_params(&gens);
         let antidos_kvac_params = kvac_antidos_sk.public_params(&gens);
+        if kvac_params == antidos_kvac_params {
+            return Err("value and antidos KVAC keys must be distinct");
+        }
 
         let mut params = RoundParams {
             round_id,
@@ -1430,7 +1452,7 @@ impl<G: PrimeGroup, S: ReceiptSigner> WsArkCoordinator<G, S> {
     }
 
     /// Convenience wrapper initializing a fresh Anti-DoS issuer key (`antidos_epoch = epoch.max(1)`)
-    /// and compact [`RangeProofMode::Bulletproof51`].
+    /// using the sole `AggregatedBulletproof51` range-proof mode.
     #[allow(clippy::too_many_arguments)]
     pub fn new<R: RngCore>(
         rng: &mut R,
@@ -1512,7 +1534,7 @@ impl<G: PrimeGroup, S: ReceiptSigner> WsArkCoordinator<G, S> {
 
     /// Phase-2 KVAC context **cryptographically bound to `(output_pubkey, ephemeral_pk)`** —
     /// prevents Tor-exit / relay MITM front-running from hijacking Alice's Phase-2
-    /// `ValueReissueProof` to an attacker key or dropping/mutating her stealth hint `ephemeral_pk`!
+    /// `HaReissueRequest` to an attacker key or dropping/mutating her stealth hint `ephemeral_pk`!
     pub fn phase2_context_for_output(&self, output_pubkey: Point, ephemeral_pk: Point) -> Vec<u8> {
         let mut c = b"WS-Ark/Phase2/OutBind/v3/".to_vec();
         c.extend_from_slice(&self.params.digest());
@@ -1586,6 +1608,13 @@ impl<G: PrimeGroup, S: ReceiptSigner> WsArkCoordinator<G, S> {
         {
             return Err("duplicate or negated input cosigner pubkey");
         }
+        if self
+            .global_cosign_pubkeys
+            .iter()
+            .any(|&gk| gk == reg.cosigner_pk || gk == reg.cosigner_pk.neg())
+        {
+            return Err("cosigner pubkey conflicts with global cosigner");
+        }
         let (owner_xonly, _) = reg
             .owner_pk
             .to_xonly_with_parity()
@@ -1648,6 +1677,9 @@ impl<G: PrimeGroup, S: ReceiptSigner> WsArkCoordinator<G, S> {
         ephemeral_pk: Point,
     ) -> Result<(OutputInclusionReceipt, Vec<HaBlindIssueResponse<G>>), &'static str> {
         self.ensure_phase2_open()?;
+        if self.registered_outputs.len() >= MAX_ROUND_ITEMS {
+            return Err("round output capacity reached (MAX_ROUND_ITEMS)");
+        }
 
         if output_pubkey.is_identity()
             || output_pubkey == self.asp_l1_pk
@@ -1783,6 +1815,9 @@ impl<G: PrimeGroup, S: ReceiptSigner> WsArkCoordinator<G, S> {
         reissue: &HaReissueRequest<G>,
     ) -> Result<Vec<HaBlindIssueResponse<G>>, &'static str> {
         self.ensure_phase2_open()?;
+        if self.registered_outputs.len() >= MAX_ROUND_ITEMS {
+            return Err("round output capacity reached (MAX_ROUND_ITEMS)");
+        }
 
         if reissue.inputs.is_empty() {
             return Err("empty KVAC inputs");
@@ -2676,7 +2711,7 @@ impl<G: PrimeGroup, S: ReceiptSigner> WsArkCoordinator<G, S> {
     /// - Bans all `culprit_vtxo_ids`,
     /// - Checks surviving honest inputs `>= params.min_anon_set` (aborts instead of shrinking
     ///   anonymity set below threshold!),
-    /// - Rotates `kvac_value_sk` & increments `attempt_seq`, signing fresh `RoundParams/v5`
+    /// - Rotates `kvac_value_sk` & increments `attempt_seq`, signing fresh `RoundParams/v6`
     ///   BEFORE mutating round state,
     /// - Records all prior Phase-2 `output_pubkey`s in `prior_attempt_output_pks` (rejecting any
     ///   reused `output_pubkey` on the retry!),

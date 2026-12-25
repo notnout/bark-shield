@@ -3,6 +3,7 @@
 
 use ark_shield_core::group_trait::{CurvePoint, PrimeGroup, PrimeScalar};
 use ark_shield_core::kvac::KvacGens;
+use ark_shield_core::oafe::round::sign_oafe_input_attestations;
 use ark_shield_core::oafe::{
     build_oafe_round_tx, check_expiry_guard, check_single_root_batch,
     complete_and_verify_leaf_claim, estimate_flat_connector_round_vsize, estimated_signed_vsize,
@@ -78,6 +79,13 @@ fn oafe_e2e_zero_connector_taproot_and_truc_policy() {
     let run = run_user_phase1_and_2b(&mut rng, &mut coord, old.clone(), u_sk, 2_000).unwrap();
     let leaf_op = dummy_outpoint(50);
     let dest = p2tr_spk(u_pk);
+    let _ = coord
+        .phase3_publish_proposal(
+            &mut rng,
+            Txid::from_byte_array([0x40; 32]),
+            Txid::from_byte_array([0x49; 32]),
+        )
+        .unwrap();
     let pre_sigs = coord
         .phase3_sign_all_leaves(
             &mut rng,
@@ -134,7 +142,7 @@ fn reissue_splits_and_merge_for_group<G: PrimeGroup>(seed: u64) {
     let mut rng = StdRng::seed_from_u64(seed);
     let ctx = b"oafe-reissue-matrix";
     let gens = KvacGens::<G>::standard();
-    let sk = HaIssuerSecretKey::<G>::random(&mut rng);
+    let sk = HaIssuerSecretKey::<G>::random_locked(&mut rng);
     let pp = sk.public_params(&gens);
 
     let y = G::Scalar::random(&mut rng);
@@ -194,7 +202,7 @@ fn reissue_splits_and_merge_for_group<G: PrimeGroup>(seed: u64) {
             )
             .unwrap();
             let (show, alpha_out, beta_out) = ha_build_show_direct(&mut rng, &pp, &c, ctx).unwrap();
-            assert!(ha_verify_show_direct(&sk, &show, ctx));
+            assert!(ha_verify_show_direct(&sk, &show, true, ctx));
             let t_sec = alpha_out.mul(y).add(beta_out);
             assert_eq!(G::Point::GENERATOR.smul(t_sec), show.t_pt.unwrap());
             out_creds.push(c);
@@ -233,7 +241,7 @@ fn reissue_splits_and_merge_for_group<G: PrimeGroup>(seed: u64) {
     )
     .unwrap();
     let (show_m, a_m, b_m) = ha_build_show_direct(&mut rng, &pp, &merged, ctx).unwrap();
-    assert!(ha_verify_show_direct(&sk, &show_m, ctx));
+    assert!(ha_verify_show_direct(&sk, &show_m, true, ctx));
     assert_eq!(G::Point::GENERATOR.smul(a_m.mul(y).add(b_m)), show_m.t_pt.unwrap());
 }
 
@@ -255,14 +263,14 @@ fn oafe_coordinator_phase2a_stateful_nonce_and_replay_rejection() {
     let u_sk = Scalar::random(&mut rng);
     let u_pk = Point::GENERATOR.smul(u_sk);
     let old = vec![make_old_vtxo(1, 50_000, u_pk, coord.asp_pk, 1_000)];
-    let (req1, st1, _) = ha_create_blind_issue_request::<Secp256k1Group, _>(
-        &mut rng,
-        50_000,
-        true,
-        &coord.round_ctx,
-    )
-    .unwrap();
-    let (batch_id, resp1) = coord.phase1_register_batch(&mut rng, old, &req1).unwrap();
+    let p1_ctx = coord.phase1_context();
+    let (req1, st1, _) =
+        ha_create_blind_issue_request::<Secp256k1Group, _>(&mut rng, 50_000, true, &p1_ctx)
+            .unwrap();
+    let ow_sigs = sign_oafe_input_attestations(&coord.params.digest(), &old, u_sk, &req1.user_pk);
+    let (batch_id, resp1) = coord
+        .phase1_register_batch(&mut rng, old, &ow_sigs, &req1)
+        .unwrap();
     let y_pt = coord.batches[&batch_id].y_pt;
     let cred = ha_user_verify_and_unblind(
         &coord.issuer_pp,
@@ -275,39 +283,41 @@ fn oafe_coordinator_phase2a_stateful_nonce_and_replay_rejection() {
         Scalar::ONE,
         Scalar::ZERO,
         Some(batch_id),
-        &coord.round_ctx,
+        &p1_ctx,
     )
     .unwrap();
 
-    let asp_nonce = coord.phase2a_issue_reissue_nonce(&mut rng);
+    let asp_nonce = coord.phase2a_issue_reissue_nonce(&mut rng).unwrap();
+    let p2a_ctx = coord.phase2a_context();
     let (re_req, re_st) = ha_build_reissue_request(
         &mut rng,
         &coord.issuer_pp,
         asp_nonce,
         &[&cred],
         &[20_000, 30_000],
-        &coord.round_ctx,
+        &p2a_ctx,
     )
     .unwrap();
     let resps = coord.phase2a_process_reissue(&mut rng, &re_req).unwrap();
     assert_eq!(resps.len(), 2);
-    // Replaying the same asp_nonce MUST be rejected.
-    assert!(coord.phase2a_process_reissue(&mut rng, &re_req).is_err());
+    // Exact identical retry is idempotent and returns the cached responses.
+    let resps_retry = coord.phase2a_process_reissue(&mut rng, &re_req).unwrap();
+    assert_eq!(resps_retry, resps);
 
     // Even with a fresh nonce, reusing the spent nullifier MUST be rejected.
-    let asp_nonce2 = coord.phase2a_issue_reissue_nonce(&mut rng);
+    let asp_nonce2 = coord.phase2a_issue_reissue_nonce(&mut rng).unwrap();
     let (re_req2, _) = ha_build_reissue_request(
         &mut rng,
         &coord.issuer_pp,
         asp_nonce2,
         &[&cred],
         &[20_000, 30_000],
-        &coord.round_ctx,
+        &p2a_ctx,
     )
     .unwrap();
     assert!(coord.phase2a_process_reissue(&mut rng, &re_req2).is_err());
 
-    // Output credential unlocks using expected_t_comb.
+    // Output credential unlocks using expected_t_comb and registers via bound Phase 2b.
     let c0 = ha_user_verify_and_unblind(
         &coord.issuer_pp,
         &re_req.out_requests[0],
@@ -319,12 +329,28 @@ fn oafe_coordinator_phase2a_stateful_nonce_and_replay_rejection() {
         re_st.combined_alpha,
         re_st.combined_beta,
         re_st.root_batch_id,
-        &[coord.round_ctx.as_slice(), b"out", &0u32.to_be_bytes()].concat(),
+        &[p2a_ctx.as_slice(), b"out", &0u32.to_be_bytes()].concat(),
     )
     .unwrap();
+    let out_pk0 = Point::GENERATOR.smul(Scalar::random(&mut rng));
+    let eph_pk0 = Point::GENERATOR.smul(Scalar::random(&mut rng));
+    let p2b_ctx0 = coord.phase2b_context_for_output(out_pk0, eph_pk0);
     let (show0, _, _) =
-        ha_build_show_direct(&mut rng, &coord.issuer_pp, &c0, &coord.round_ctx).unwrap();
-    coord.phase2b_accept_direct(&show0).unwrap();
+        ha_build_show_direct(&mut rng, &coord.issuer_pp, &c0, &p2b_ctx0).unwrap();
+    let rcpt0 = coord
+        .phase2b_register_output(&mut rng, &show0, out_pk0, eph_pk0)
+        .unwrap();
+    // Exact identical retry is idempotent; Tor-exit output substitution MUST be rejected!
+    assert_eq!(
+        coord
+            .phase2b_register_output(&mut rng, &show0, out_pk0, eph_pk0)
+            .unwrap(),
+        rcpt0
+    );
+    let attacker_pk = Point::GENERATOR.smul(Scalar::random(&mut rng));
+    assert!(coord
+        .phase2b_register_output(&mut rng, &show0, attacker_pk, eph_pk0)
+        .is_err());
 }
 
 #[test]
@@ -339,6 +365,13 @@ fn oafe_consolidated_2_input_withholding_wal_and_dummy() {
         make_old_vtxo(2, 20_000, u_pk, coord.asp_pk, 1_010),
     ];
     let run = run_user_phase1_and_2b(&mut rng, &mut coord, old.clone(), u_sk, 2_000).unwrap();
+    let _ = coord
+        .phase3_publish_proposal(
+            &mut rng,
+            Txid::from_byte_array([0x40; 32]),
+            Txid::from_byte_array([0x49; 32]),
+        )
+        .unwrap();
 
     // Rogue ASP withholds y_batch off-chain but sweeps input 0 on-chain.
     let (wal, ff_sigs, y_opt) = run_user_phase4_forfeit(
@@ -387,18 +420,72 @@ fn oafe_50pct_holdout_zero_hostage_and_zero_theft() {
     let n = 16usize;
     let mut coord = OafeCoordinator::new(&mut rng, b"oafe-holdout-16");
     let asp_sweep = p2tr_spk(coord.asp_pk);
-    let mut runs = Vec::with_capacity(n);
+    let mut p1_items = Vec::with_capacity(n);
     let mut olds = Vec::with_capacity(n);
+    let p1_ctx = coord.phase1_context();
     for i in 0..n {
         let sk = Scalar::random(&mut rng);
         let pk = Point::GENERATOR.smul(sk);
         let old = vec![make_old_vtxo(i as u32 + 1, 10_000, pk, coord.asp_pk, 1_000)];
-        runs.push(run_user_phase1_and_2b(&mut rng, &mut coord, old.clone(), sk, 2_000).unwrap());
+        let (req, u_st, mut r1) =
+            ha_create_blind_issue_request::<Secp256k1Group, _>(&mut rng, 10_000, true, &p1_ctx)
+                .unwrap();
+        r1.zeroize();
+        let ow = sign_oafe_input_attestations(&coord.params.digest(), &old, sk, &req.user_pk);
+        let (batch_id, resp) = coord
+            .phase1_register_batch(&mut rng, old.clone(), &ow, &req)
+            .unwrap();
+        let y_pt = coord.batches[&batch_id].y_pt;
+        let cred = ha_user_verify_and_unblind(
+            &coord.issuer_pp,
+            &req,
+            &resp,
+            &u_st,
+            10_000,
+            true,
+            Some(y_pt),
+            Scalar::ONE,
+            Scalar::ZERO,
+            Some(batch_id),
+            &p1_ctx,
+        )
+        .unwrap();
+        p1_items.push((sk, pk, batch_id, cred));
         olds.push(old);
+    }
+    coord.close_input_phase().unwrap();
+    let mut runs = Vec::with_capacity(n);
+    for (sk, pk, batch_id, cred) in p1_items {
+        let eph_pk = Point::GENERATOR.smul(Scalar::random(&mut rng));
+        let p2b_ctx = coord.phase2b_context_for_output(pk, eph_pk);
+        let (show, alpha_out, beta_out) =
+            ha_build_show_direct(&mut rng, &coord.issuer_pp, &cred, &p2b_ctx).unwrap();
+        let receipt = coord
+            .phase2b_register_output(&mut rng, &show, pk, eph_pk)
+            .unwrap();
+        let leaf =
+            HarkAdaptorLeafPolicy::new(pk, coord.asp_pk, 2_000, 10_000, show.t_pt.unwrap()).unwrap();
+        runs.push(ark_shield_core::oafe::OafeUserRun {
+            cred,
+            show,
+            receipt,
+            alpha_out,
+            beta_out,
+            batch_id,
+            leaf,
+            user_sk: sk,
+        });
     }
     let ops: Vec<OutPoint> = (0..n).map(|i| dummy_outpoint(100 + i as u32)).collect();
     let leaves: Vec<HarkAdaptorLeafPolicy> = runs.iter().map(|r| r.leaf.clone()).collect();
     let dests: Vec<ScriptBuf> = runs.iter().map(|r| p2tr_spk(r.leaf.user_pk)).collect();
+    let _ = coord
+        .phase3_publish_proposal(
+            &mut rng,
+            Txid::from_byte_array([0x40; 32]),
+            Txid::from_byte_array([0x49; 32]),
+        )
+        .unwrap();
     let pre_sigs = coord
         .phase3_sign_all_leaves(&mut rng, &leaves, &ops, &dests)
         .unwrap();
@@ -437,7 +524,7 @@ fn check_e1_tilde_inflation_rejected_for_group<G: PrimeGroup>(seed: u64) {
     let mut rng = StdRng::seed_from_u64(seed);
     let ctx = b"oafe-atk-1";
     let gens = KvacGens::<G>::standard();
-    let sk = HaIssuerSecretKey::<G>::random(&mut rng);
+    let sk = HaIssuerSecretKey::<G>::random_locked(&mut rng);
     let pp = sk.public_params(&gens);
     let y = G::Scalar::random(&mut rng);
     let y_pt = G::Point::GENERATOR.smul(y);
@@ -497,14 +584,15 @@ fn oafe_redteam_all_9_attack_classes_rejected() {
 
     // 2. Sibling-credential subtraction blocked by distinct s_asp (and spending already-used
     //    nullifier from Phase 2b via coordinator MUST be rejected as double spend).
-    let asp_nonce = coord.phase2a_issue_reissue_nonce(&mut rng);
+    let asp_nonce = coord.phase2a_issue_reissue_nonce(&mut rng).unwrap();
+    let p2a_ctx = coord.phase2a_context();
     let (re_req, re_st) = ha_build_reissue_request(
         &mut rng,
         &coord.issuer_pp,
         asp_nonce,
         &[&run.cred],
         &[25_000, 25_000],
-        &coord.round_ctx,
+        &p2a_ctx,
     )
     .unwrap();
     assert!(coord.phase2a_process_reissue(&mut rng, &re_req).is_err());
@@ -513,7 +601,7 @@ fn oafe_redteam_all_9_attack_classes_rejected() {
         &coord.issuer_sk,
         &asp_nonce,
         &re_req,
-        &coord.round_ctx,
+        &p2a_ctx,
     )
     .unwrap();
     assert_ne!(re_resps[0].s_asp, re_resps[1].s_asp);
@@ -559,7 +647,7 @@ fn oafe_redteam_all_9_attack_classes_rejected() {
 
     // 5. Rogue ASP Phase-2a y_pt substitution & non-zero s_y when !expect_y_dlog rejected.
     let wrong_lock = re_st.expected_t_comb.add(Point::GENERATOR);
-    let out_ctx0 = [coord.round_ctx.as_slice(), b"out", &0u32.to_be_bytes()].concat();
+    let out_ctx0 = [p2a_ctx.as_slice(), b"out", &0u32.to_be_bytes()].concat();
     let rogue_p2a = ha_issuer_blind_issue(
         &mut rng,
         &coord.issuer_sk,
@@ -600,8 +688,17 @@ fn oafe_redteam_all_9_attack_classes_rejected() {
     )
     .is_err());
 
-    // 6. Phase-4 user nonce swap rejected (session consumed atomically) + finalized batch re-sign rejected + mismatched asp_pk rejected.
-    let (_u_sn1, u_pn1) = MuSig2SecNonce::random(&mut rng);
+    // 6. Publish proposal first; Phase-4 user nonce swap rejected (session KEPT locked to prevent
+    //    abort-retry MuSig2 pre-signing oracle), honest retry finishes, finalized re-sign rejected,
+    //    and mismatched asp_pk rejected in Phase 1.
+    let _ = coord
+        .phase3_publish_proposal(
+            &mut rng,
+            Txid::from_byte_array([0x40; 32]),
+            Txid::from_byte_array([0x49; 32]),
+        )
+        .unwrap();
+    let (u_sn1, u_pn1) = MuSig2SecNonce::random(&mut rng);
     let (u_sn2, u_pn2) = MuSig2SecNonce::random(&mut rng);
     let (asp_pubs, _) = coord
         .phase4_asp_first_pre_sign(&mut rng, run.batch_id, &asp_sweep, &[u_pn1])
@@ -619,30 +716,42 @@ fn oafe_redteam_all_9_attack_classes_rejected() {
         &sh,
     )
     .unwrap();
+    // Wrong user nonce rejected AND pending session remains locked (no abort-retry oracle!).
     assert!(coord
         .phase4_finalize_and_release_y(run.batch_id, &asp_sweep, &[u_pn2], &[u_part2], true)
         .is_err());
-    assert!(!coord.pending_sessions.contains_key(&run.batch_id));
-    // Complete legitimately once, then assert re-signing is rejected.
-    run_user_phase4_forfeit(
-        &mut rng,
-        &mut coord,
-        run.batch_id,
-        &old,
+    assert!(coord.pending_sessions.contains_key(&run.batch_id));
+    // Re-requesting a fresh ASP nonce while session is locked MUST be rejected.
+    assert!(coord
+        .phase4_asp_first_pre_sign(&mut rng, run.batch_id, &asp_sweep, &[u_pn2])
+        .is_err());
+    // Wrong asp_sweep_spk MUST also be rejected without consuming the pending session.
+    let other_sweep = p2tr_spk(u_pk);
+    assert!(coord
+        .phase4_finalize_and_release_y(run.batch_id, &other_sweep, &[u_pn1], &[u_part2], true)
+        .is_err());
+    assert!(coord.pending_sessions.contains_key(&run.batch_id));
+    // Honest user finishes the locked session cleanly, then re-signing is rejected.
+    let agg1 = MuSig2PubNonce::aggregate(&[u_pn1, asp_pubs[0]]).unwrap();
+    let u_part1 = adaptor_partial_sign(
+        u_sn1,
         u_sk,
-        &asp_sweep,
-        900,
-        12,
-        10,
-        2_000,
-        true,
+        &agg_tw,
+        &agg1,
+        coord.batches[&run.batch_id].y_pt,
+        &sh,
     )
     .unwrap();
+    let _ = coord
+        .phase4_finalize_and_release_y(run.batch_id, &asp_sweep, &[u_pn1], &[u_part1], true)
+        .unwrap();
+    assert!(!coord.pending_sessions.contains_key(&run.batch_id));
     let (_, u_pn3) = MuSig2SecNonce::random(&mut rng);
     assert!(coord
         .phase4_asp_first_pre_sign(&mut rng, run.batch_id, &asp_sweep, &[u_pn3])
         .is_err());
-    // Mismatched asp_pk rejected in Phase 1.
+    // Mismatched asp_pk rejected in Phase 1 (use fresh coordinator in CollectingInputs).
+    let mut coord_p1 = OafeCoordinator::new(&mut rng, b"oafe-redteam-p1");
     let wrong_asp_old = vec![make_old_vtxo(
         99,
         10_000,
@@ -650,15 +759,14 @@ fn oafe_redteam_all_9_attack_classes_rejected() {
         u_pk.add(Point::GENERATOR),
         1_000,
     )];
-    let (req_m, _, _) = ha_create_blind_issue_request::<Secp256k1Group, _>(
-        &mut rng,
-        10_000,
-        true,
-        &coord.round_ctx,
-    )
-    .unwrap();
-    assert!(coord
-        .phase1_register_batch(&mut rng, wrong_asp_old, &req_m)
+    let p1_ctx_rt = coord_p1.phase1_context();
+    let (req_m, _, _) =
+        ha_create_blind_issue_request::<Secp256k1Group, _>(&mut rng, 10_000, true, &p1_ctx_rt)
+            .unwrap();
+    let ow_m =
+        sign_oafe_input_attestations(&coord_p1.params.digest(), &wrong_asp_old, u_sk, &req_m.user_pk);
+    assert!(coord_p1
+        .phase1_register_batch(&mut rng, wrong_asp_old, &ow_m, &req_m)
         .is_err());
 
     // 7. Single-root batch guard + Expiry-Guard boundaries & u32::MAX overflow.
@@ -699,9 +807,15 @@ fn oafe_redteam_all_9_attack_classes_rejected() {
     assert!(!ha_verify_show_direct(
         &coord.issuer_sk,
         &bad_show,
-        &coord.round_ctx
+        true,
+        &coord.phase2b_context_for_output(run.leaf.user_pk, run.receipt.output.ephemeral_pk)
     ));
-    assert!(coord.phase2b_accept_direct(&run.show).is_err());
+    // Post-proposal Phase-2b registration MUST be rejected (blocks framing honest ASP).
+    let rand_out_pk = Point::GENERATOR.smul(Scalar::random(&mut rng));
+    let rand_eph_pk = Point::GENERATOR.smul(Scalar::random(&mut rng));
+    assert!(coord
+        .phase2b_register_output(&mut rng, &run.show, rand_out_pk, rand_eph_pk)
+        .is_err());
 
     // 9. CanonicalWire malformed/truncation/trailing/oversized checks across OAFE types.
     let pp_w = coord.issuer_pp.to_wire_bytes();
@@ -788,14 +902,14 @@ fn oafe_coordinator_round_params_receipts_equivocation_and_antidos() {
     let u_sk = Scalar::random(&mut rng);
     let u_pk = Point::GENERATOR.smul(u_sk);
     let old = vec![make_old_vtxo(10, 50_000, u_pk, coord.asp_pk, 1_000)];
-    let (req1, st1, _) = ha_create_blind_issue_request::<Secp256k1Group, _>(
-        &mut rng,
-        50_000,
-        true,
-        &coord.round_ctx,
-    )
-    .unwrap();
-    let (batch_id, resp1) = coord.phase1_register_batch(&mut rng, old, &req1).unwrap();
+    let p1_ctx_acc = coord.phase1_context();
+    let (req1, st1, _) =
+        ha_create_blind_issue_request::<Secp256k1Group, _>(&mut rng, 50_000, true, &p1_ctx_acc)
+            .unwrap();
+    let ow_acc = sign_oafe_input_attestations(&coord.params.digest(), &old, u_sk, &req1.user_pk);
+    let (batch_id, resp1) = coord
+        .phase1_register_batch(&mut rng, old, &ow_acc, &req1)
+        .unwrap();
     let y_pt = coord.batches[&batch_id].y_pt;
     let cred = ha_user_verify_and_unblind(
         &coord.issuer_pp,
@@ -808,13 +922,14 @@ fn oafe_coordinator_round_params_receipts_equivocation_and_antidos() {
         Scalar::ONE,
         Scalar::ZERO,
         Some(batch_id),
-        &coord.round_ctx,
+        &p1_ctx_acc,
     )
     .unwrap();
-    let (show, _, _) =
-        ha_build_show_direct(&mut rng, &coord.issuer_pp, &cred, &coord.round_ctx).unwrap();
     let out_pk = Point::GENERATOR.smul(Scalar::random(&mut rng));
     let eph_pk = Point::GENERATOR.smul(Scalar::random(&mut rng));
+    let p2b_ctx_acc = coord.phase2b_context_for_output(out_pk, eph_pk);
+    let (show, _, _) =
+        ha_build_show_direct(&mut rng, &coord.issuer_pp, &cred, &p2b_ctx_acc).unwrap();
     let rcpt = coord
         .phase2b_register_output(&mut rng, &show, out_pk, eph_pk)
         .unwrap();
@@ -864,4 +979,271 @@ fn oafe_coordinator_round_params_receipts_equivocation_and_antidos() {
         proposal_asp_sig: bad_sig,
     };
     assert!(fraud.verify::<Bip340SchnorrSigner>(&asp_pk_bytes));
+}
+
+#[test]
+fn oafe_fresh_audit_hardening_regressions() {
+    use ark_shield_core::kvac::{
+        ha_build_show_unlocked, ha_issuer_blind_issue_unlocked,
+        ha_user_verify_and_unblind_unlocked, HaKeyMode,
+    };
+    use ark_shield_core::ptlc::BITCOIN_LOCKTIME_HEIGHT_LIMIT;
+    use ark_shield_core::signer::Bip340SchnorrSigner;
+    use ark_shield_core::ws_ark::RoundParams;
+
+    let mut rng = StdRng::seed_from_u64(0x0AFE_A0D1);
+    let u_sk = Scalar::random(&mut rng);
+    let u_pk = Point::GENERATOR.smul(u_sk);
+    let asp_sk = Scalar::random(&mut rng);
+    let asp_pk = Point::GENERATOR.smul(asp_sk);
+    let y_pt = Point::GENERATOR.smul(Scalar::random(&mut rng));
+
+    // 1. BIP-65 height-vs-timestamp domain confusion blocked everywhere!
+    assert!(HarkAdaptorLeafPolicy::new(
+        u_pk,
+        asp_pk,
+        BITCOIN_LOCKTIME_HEIGHT_LIMIT,
+        10_000,
+        y_pt
+    )
+    .is_err());
+    assert!(
+        OldVtxo::new(dummy_outpoint(1), 10_000, u_pk, asp_pk, BITCOIN_LOCKTIME_HEIGHT_LIMIT, 12)
+            .is_err()
+    );
+    let valid_old = vec![make_old_vtxo(1, 10_000, u_pk, asp_pk, 1_000)];
+    assert!(check_expiry_guard(900, 12, 10, &valid_old, BITCOIN_LOCKTIME_HEIGHT_LIMIT).is_err());
+    assert!(check_expiry_guard(
+        BITCOIN_LOCKTIME_HEIGHT_LIMIT,
+        12,
+        10,
+        &valid_old,
+        2_000
+    )
+    .is_err());
+    let rs = Bip340SchnorrSigner::random(&mut rng);
+    assert!(OafeCoordinator::new_with_signer(
+        &mut rng,
+        1,
+        1,
+        1,
+        0,
+        0,
+        BITCOIN_LOCKTIME_HEIGHT_LIMIT,
+        12,
+        8,
+        1,
+        asp_sk,
+        rs,
+        b"bad-exp",
+    )
+    .is_err());
+
+    // RoundParams wire decoder rejects timestamp expiry_height & duplicate issuer/antidos pp.
+    let coord_ok = OafeCoordinator::new(&mut rng, b"wire-check");
+    let mut bad_params = coord_ok.params.clone();
+    bad_params.expiry_height = BITCOIN_LOCKTIME_HEIGHT_LIMIT;
+    let bad_w = bad_params.to_wire_bytes();
+    assert!(RoundParams::<Secp256k1Group>::from_wire_bytes(&bad_w).is_err());
+    let mut dup_pp_params = coord_ok.params.clone();
+    dup_pp_params.antidos_kvac_params = dup_pp_params.kvac_params;
+    assert!(RoundParams::<Secp256k1Group>::from_wire_bytes(&dup_pp_params.to_wire_bytes()).is_err());
+
+    // 2. HaKeyMode cross-mode key-reuse isolation!
+    let gens = KvacGens::<Secp256k1Group>::standard();
+    let unlocked_sk = HaIssuerSecretKey::<Secp256k1Group>::random_unlocked(&mut rng);
+    let locked_sk = HaIssuerSecretKey::<Secp256k1Group>::random_locked(&mut rng);
+    assert_eq!(unlocked_sk.mode, HaKeyMode::Unlocked);
+    assert_eq!(locked_sk.mode, HaKeyMode::Locked);
+    let (req_u, st_u, _) =
+        ha_create_blind_issue_request::<Secp256k1Group, _>(&mut rng, 10_000, true, b"mode-u")
+            .unwrap();
+    // Locked key refuses unlocked issuance; unlocked key refuses locked issuance.
+    assert!(ha_issuer_blind_issue_unlocked(&mut rng, &locked_sk, &req_u, b"mode-u").is_err());
+    let y_m = Scalar::random(&mut rng);
+    let y_m_pt = Point::GENERATOR.smul(y_m);
+    assert!(ha_issuer_blind_issue(
+        &mut rng,
+        &unlocked_sk,
+        &req_u,
+        Some(y_m_pt),
+        Some(y_m),
+        b"mode-u"
+    )
+    .is_err());
+    let resp_u = ha_issuer_blind_issue_unlocked(&mut rng, &unlocked_sk, &req_u, b"mode-u").unwrap();
+    let cred_u = ha_user_verify_and_unblind_unlocked(
+        &unlocked_sk.public_params(&gens),
+        &req_u,
+        &resp_u,
+        &st_u,
+        10_000,
+        b"mode-u",
+    )
+    .unwrap();
+    let show_u =
+        ha_build_show_unlocked(&mut rng, &unlocked_sk.public_params(&gens), &cred_u, b"mode-u")
+            .unwrap();
+    assert!(ha_verify_show_direct(&unlocked_sk, &show_u, false, b"mode-u"));
+    assert!(!ha_verify_show_direct(&unlocked_sk, &show_u, true, b"mode-u"));
+
+    // 3. min_anon_set barrier + ownership forgery + fee deduction + empty verify_all_leaf_adaptors.
+    let rs2 = Bip340SchnorrSigner::random(&mut rng);
+    let mut c2 = OafeCoordinator::new_with_signer(
+        &mut rng,
+        7,
+        1,
+        1,
+        100, // 100 sat fee_per_input_sat
+        0,
+        2_000,
+        12,
+        8,
+        2, // min_anon_set = 2
+        asp_sk,
+        rs2,
+        b"oafe-audit-barrier",
+    )
+    .unwrap();
+    let old1 = vec![make_old_vtxo(10, 50_000, u_pk, asp_pk, 1_000)];
+    let p1_ctx = c2.phase1_context();
+    let (req_bad_fee, _, _) =
+        ha_create_blind_issue_request::<Secp256k1Group, _>(&mut rng, 50_000, true, &p1_ctx)
+            .unwrap();
+    let ow_bad_fee =
+        sign_oafe_input_attestations(&c2.params.digest(), &old1, u_sk, &req_bad_fee.user_pk);
+    // Ignoring signed fee_per_input_sat MUST fail!
+    assert!(c2
+        .phase1_register_batch(&mut rng, old1.clone(), &ow_bad_fee, &req_bad_fee)
+        .is_err());
+    // Forged ownership signature MUST fail!
+    let (req_ok1, _, _) =
+        ha_create_blind_issue_request::<Secp256k1Group, _>(&mut rng, 49_900, true, &p1_ctx)
+            .unwrap();
+    let bad_sk = Scalar::random(&mut rng);
+    let bad_ow = sign_oafe_input_attestations(&c2.params.digest(), &old1, bad_sk, &req_ok1.user_pk);
+    assert!(c2
+        .phase1_register_batch(&mut rng, old1.clone(), &bad_ow, &req_ok1)
+        .is_err());
+    // Valid batch 1 registers cleanly, but closing input phase below min_anon_set=2 MUST fail!
+    let ow_ok1 = sign_oafe_input_attestations(&c2.params.digest(), &old1, u_sk, &req_ok1.user_pk);
+    c2.phase1_register_batch(&mut rng, old1, &ow_ok1, &req_ok1)
+        .unwrap();
+    assert!(c2.close_input_phase().is_err());
+    assert!(c2.phase2a_issue_reissue_nonce(&mut rng).is_err());
+    // Second batch unlocks Phase 2.
+    let u2_sk = Scalar::random(&mut rng);
+    let u2_pk = Point::GENERATOR.smul(u2_sk);
+    let old2 = vec![make_old_vtxo(11, 40_000, u2_pk, asp_pk, 1_000)];
+    let (req_ok2, _, _) =
+        ha_create_blind_issue_request::<Secp256k1Group, _>(&mut rng, 39_900, true, &p1_ctx)
+            .unwrap();
+    let ow_ok2 = sign_oafe_input_attestations(&c2.params.digest(), &old2, u2_sk, &req_ok2.user_pk);
+    c2.phase1_register_batch(&mut rng, old2, &ow_ok2, &req_ok2)
+        .unwrap();
+    assert!(c2.close_input_phase().is_ok());
+    assert!(c2.phase2a_issue_reissue_nonce(&mut rng).is_ok());
+    assert!(!verify_all_leaf_adaptors(&[], &[], &[], &[]));
+
+    // 4. WsArkCoordinator global_cosign_pubkeys (±negation) collision rejected!
+    use ark_shield_core::ws_ark::{
+        input_attestation_digest, Phase1InputRegistration, WsArkCoordinator,
+    };
+    let ws_asp_sk = Scalar::random(&mut rng);
+    let ws_rs = Bip340SchnorrSigner::random(&mut rng);
+    let mut ws = WsArkCoordinator::<Secp256k1Group, Bip340SchnorrSigner>::new(
+        &mut rng,
+        1,
+        0,
+        1,
+        0,
+        2_000,
+        1,
+        ark_shield_core::ptlc::LockMode::PtlcAdaptor,
+        ws_asp_sk,
+        ws_rs,
+        std::collections::HashSet::new(),
+    );
+    let owner_sk = Scalar::random(&mut rng);
+    let owner_pk = Point::GENERATOR.smul(owner_sk);
+    let cosign_pk = Point::GENERATOR.smul(Scalar::random(&mut rng));
+    let (ad_req, ad_st, _) =
+        ha_create_blind_issue_request::<Secp256k1Group, _>(&mut rng, 1, true, b"ws-ad").unwrap();
+    let ad_resp =
+        ha_issuer_blind_issue_unlocked(&mut rng, &ws.kvac_antidos_sk, &ad_req, b"ws-ad").unwrap();
+    let ad_cred = ha_user_verify_and_unblind_unlocked(
+        &ws.params.antidos_kvac_params,
+        &ad_req,
+        &ad_resp,
+        &ad_st,
+        1,
+        b"ws-ad",
+    )
+    .unwrap();
+    let _ad_pres = ark_shield_core::kvac::AntiDosPresentation::build(
+        &mut rng,
+        &ws.params.antidos_kvac_params,
+        &ad_cred,
+        1,
+        [0x11; 32],
+    )
+    .unwrap();
+    let p1c = ws.phase1_context();
+    let (vr1, _, _) =
+        ha_create_blind_issue_request::<Secp256k1Group, _>(&mut rng, 10_000, true, &p1c).unwrap();
+    let op1 = dummy_outpoint(101);
+    let dig1 = input_attestation_digest(
+        &ws.params.digest(),
+        &[1; 32],
+        op1,
+        10_000,
+        144,
+        500,
+        cosign_pk,
+        &vr1,
+        &[],
+    );
+    let sig1 = sign_bip340(&mut rng, owner_sk, &dig1);
+    let reg1 = Phase1InputRegistration {
+        vtxo_id: [1; 32],
+        prev_outpoint: op1,
+        amount_sat: 10_000,
+        input_exit_delta: 144,
+        remaining_blocks: 500,
+        owner_pk,
+        cosigner_pk: cosign_pk,
+        ownership_sig: sig1,
+        value_cred_req: vr1,
+        anti_dos_reqs: vec![],
+    };
+    ws.register_input(&mut rng, reg1).unwrap();
+    let (vr2, _, _) =
+        ha_create_blind_issue_request::<Secp256k1Group, _>(&mut rng, 10_000, true, &p1c).unwrap();
+    let neg_cosign = cosign_pk.neg();
+    let op2 = dummy_outpoint(102);
+    let dig2 = input_attestation_digest(
+        &ws.params.digest(),
+        &[3; 32],
+        op2,
+        10_000,
+        144,
+        500,
+        neg_cosign,
+        &vr2,
+        &[],
+    );
+    let sig2 = sign_bip340(&mut rng, owner_sk, &dig2);
+    let reg2 = Phase1InputRegistration {
+        vtxo_id: [3; 32],
+        prev_outpoint: op2,
+        amount_sat: 10_000,
+        input_exit_delta: 144,
+        remaining_blocks: 500,
+        owner_pk,
+        cosigner_pk: neg_cosign,
+        ownership_sig: sig2,
+        value_cred_req: vr2,
+        anti_dos_reqs: vec![],
+    };
+    assert!(ws.register_input(&mut rng, reg2).is_err());
 }

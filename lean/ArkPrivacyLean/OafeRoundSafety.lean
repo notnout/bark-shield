@@ -211,17 +211,101 @@ theorem oafe_p521_agm_unforgeability_raw {Q : Nat}
       y_iss k_star = scalarInv (f.v_v k_star) * (t_star - f.t_g)) :=
   HaKvac.ha_kvac_agm_unforgeability_from_poly_identity f hDistinct hId k_star hNZ
 
+/-- Explicit `OafeCoordinator` lifecycle phase (`oafe/round.rs`). -/
+inductive OafeCoordPhase where
+  | collectingInputs
+  | collectingOutputs
+  | proposalPublished
+  deriving DecidableEq, Repr
+
+/-- Coordinator state tracking phase barrier, signed receipts, and frozen proposal outputs. -/
+structure OafeCoordState (Out : Type) where
+  phase : OafeCoordPhase
+  receipted : List Out
+  proposalOutputs : List Out
+
+/-- Initial fresh round state (`CollectingInputs`, empty receipts and proposal). -/
+def OafeCoordState.init {Out : Type} : OafeCoordState Out :=
+  { phase := .collectingInputs, receipted := [], proposalOutputs := [] }
+
+/-- Transition relation mirroring `OafeCoordinator`:
+    - `closeInputs`: transitions `CollectingInputs → CollectingOutputs`
+    - `registerOutput`: allowed ONLY in `CollectingOutputs`, appends `o` to `receipted`
+    - `publishProposal`: allowed ONLY in `CollectingOutputs`, freezes `phase := ProposalPublished`
+      with `proposalOutputs = st.receipted` (honest ASP). -/
+inductive OafeCoordStep {Out : Type} : OafeCoordState Out → OafeCoordState Out → Prop where
+  | closeInputs (st : OafeCoordState Out) (hP : st.phase = .collectingInputs) :
+      OafeCoordStep st { st with phase := .collectingOutputs }
+  | registerOutput (st : OafeCoordState Out) (o : Out) (hP : st.phase = .collectingOutputs) :
+      OafeCoordStep st { st with receipted := o :: st.receipted }
+  | publishProposal (st : OafeCoordState Out) (hP : st.phase = .collectingOutputs) :
+      OafeCoordStep st { st with phase := .proposalPublished, proposalOutputs := st.receipted }
+
+/-- Reflexive-transitive closure of valid honest `OafeCoordinator` transitions. -/
+inductive OafeCoordSteps {Out : Type} : OafeCoordState Out → OafeCoordState Out → Prop where
+  | refl (st : OafeCoordState Out) : OafeCoordSteps st st
+  | tail {s1 s2 s3 : OafeCoordState Out} :
+      OafeCoordSteps s1 s2 → OafeCoordStep s2 s3 → OafeCoordSteps s1 s3
+
+/-- State invariant: once `proposalPublished`, every receipted output is committed in
+    `proposalOutputs` (and post-proposal `registerOutput` is impossible). -/
+def OafeHonestInv {Out : Type} (st : OafeCoordState Out) : Prop :=
+  st.phase = .proposalPublished → ∀ o, o ∈ st.receipted → o ∈ st.proposalOutputs
+
+/-- Valid `EquivocationFraudProof` predicate: some signed receipted output is missing from
+    a signed proposal. -/
+def validEquivocationFraudProof {Out : Type} (receipted proposal : List Out) : Prop :=
+  ∃ o, o ∈ receipted ∧ o ∉ proposal
+
 /--
   **Theorem (`oafe_equivocation_fraud_proof_sound`):**
-  An honest ASP whose published OAFE proposal includes every receipted output
-  (`∀ o ∈ receipted, o ∈ proposal_outputs`) cannot be framed by a valid
-  `EquivocationFraudProof` witnessing an omitted receipted output.
+  For EVERY state `st` reachable from `OafeCoordState.init` via honest `OafeCoordStep`
+  transitions:
+    1. If `st.phase = .proposalPublished`, NO `registerOutput` transition is enabled
+       (post-proposal output registration is strictly blocked).
+    2. If `st.phase = .proposalPublished`, NO valid `EquivocationFraudProof` can exist
+       against `st.proposalOutputs` (an honest ASP can never be framed).
 -/
-theorem oafe_equivocation_fraud_proof_sound
-    {Out : Type} (receipted proposalOutputs : List Out)
-    (hComplete : ∀ o, o ∈ receipted → o ∈ proposalOutputs) :
-    ¬ ∃ o, o ∈ receipted ∧ o ∉ proposalOutputs := by
-  rintro ⟨o, hR, hNotP⟩
-  exact hNotP (hComplete o hR)
+theorem oafe_equivocation_fraud_proof_sound {Out : Type} (st : OafeCoordState Out)
+    (hReach : OafeCoordSteps OafeCoordState.init st) :
+    (st.phase = .proposalPublished →
+      ∀ o st', ¬ (st' = { st with receipted := o :: st.receipted } ∧ OafeCoordStep st st')) ∧
+    (st.phase = .proposalPublished →
+      ¬ validEquivocationFraudProof st.receipted st.proposalOutputs) := by
+  have hInv : OafeHonestInv st := by
+    induction hReach with
+    | refl =>
+      intro hP; cases hP
+    | tail _ hStep _ =>
+      cases hStep with
+      | closeInputs _ =>
+        intro hP; cases hP
+      | registerOutput _ hCol =>
+        intro hP; rw [hCol] at hP; cases hP
+      | publishProposal _ =>
+        intro _ o hMem
+        exact hMem
+  refine ⟨?_, ?_⟩
+  · intro hP o st' ⟨_, hStep⟩
+    cases hStep with
+    | closeInputs hIn =>
+      rw [hP] at hIn; cases hIn
+    | registerOutput _ hCol =>
+      rw [hP] at hCol; cases hCol
+    | publishProposal hCol =>
+      rw [hP] at hCol; cases hCol
+  · intro hP ⟨o, hR, hNotP⟩
+    exact hNotP (hInv hP o hR)
+
+/--
+  **Theorem (`oafe_omission_detected_by_fraud_proof`):**
+  If a dishonest ASP publishes any `badProposal` omitting even one output `o ∈ st.receipted`,
+  then `validEquivocationFraudProof st.receipted badProposal` holds unconditionally.
+-/
+theorem oafe_omission_detected_by_fraud_proof {Out : Type}
+    (st : OafeCoordState Out) (badProposal : List Out) (o : Out)
+    (hReceipt : o ∈ st.receipted) (hOmitted : o ∉ badProposal) :
+    validEquivocationFraudProof st.receipted badProposal :=
+  ⟨o, hReceipt, hOmitted⟩
 
 end ArkPrivacy.Oafe.RoundSafety

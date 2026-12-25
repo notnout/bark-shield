@@ -548,6 +548,12 @@ impl<G: PrimeGroup> CanonicalWire for RoundParams<G> {
         let fee_per_input_sat = r.read_u64()?;
         let ppm_per_1000_blocks = r.read_u64()?;
         let expiry_height = r.read_u32()?;
+        if expiry_height == 0 || expiry_height >= crate::ptlc::BITCOIN_LOCKTIME_HEIGHT_LIMIT {
+            return Err("RoundParams expiry_height must be a valid block height < 500_000_000");
+        }
+        if antidos_epoch >= VALUE_BOUND {
+            return Err("RoundParams antidos_epoch exceeds 51-bit VALUE_BOUND");
+        }
         let vtxo_exit_delta = r.read_u16()?;
         if vtxo_exit_delta == 0 {
             return Err("RoundParams vtxo_exit_delta must be non-zero");
@@ -563,6 +569,9 @@ impl<G: PrimeGroup> CanonicalWire for RoundParams<G> {
         let lock_mode = LockMode::decode_body(r)?;
         let kvac_params = HaIssuerPublicParams::<G>::decode_body(r)?;
         let antidos_kvac_params = HaIssuerPublicParams::<G>::decode_body(r)?;
+        if kvac_params == antidos_kvac_params {
+            return Err("RoundParams value and antidos kvac_params must be distinct");
+        }
         let signer_scheme = signer_scheme_from_tag(r.read_u8()?)?;
         let asp_receipt_pk = r.read_bytes_max(MAX_WIRE_VEC_LEN)?;
         if asp_receipt_pk.is_empty() {
@@ -828,6 +837,12 @@ impl<G: PrimeGroup> CanonicalWire for GenericAdaptorPreSig<G> {
         let r_x = r.read_bytes_max(expected_x_len)?;
         if r_x.len() != expected_x_len {
             return Err("GenericAdaptorPreSig r_x has wrong byte length for group");
+        }
+        let mut comp = Vec::with_capacity(G::Point::COMPRESSED_LEN);
+        comp.push(0x02u8);
+        comp.extend_from_slice(&r_x);
+        if G::Point::from_compressed_slice(&comp).is_none() {
+            return Err("GenericAdaptorPreSig r_x is not a valid curve x-coordinate");
         }
         Ok(Self {
             r_prime,
@@ -1159,7 +1174,10 @@ impl<G: PrimeGroup> CanonicalWire for HaShowDirect<G> {
         w.write_point::<G>(self.nullifier);
         w.write_point::<G>(self.c_v);
         match self.t_pt {
-            None => w.write_u8(0),
+            None => {
+                debug_assert!(self.s_delta.is_zero());
+                w.write_u8(0);
+            }
             Some(t_pt) => {
                 w.write_u8(1);
                 w.write_point::<G>(t_pt);
@@ -1216,7 +1234,10 @@ impl<G: PrimeGroup> CanonicalWire for HaShowHidden<G> {
         w.write_point::<G>(self.c_v);
         w.write_point::<G>(self.ped_val);
         match self.t_pt {
-            None => w.write_u8(0),
+            None => {
+                debug_assert!(self.s_delta.is_zero());
+                w.write_u8(0);
+            }
             Some(t_pt) => {
                 w.write_u8(1);
                 w.write_point::<G>(t_pt);
@@ -1322,8 +1343,16 @@ impl<G: PrimeGroup> CanonicalWire for HaReissueRequest<G> {
             if public_out_sats != 0 || n_out == 0 {
                 return Err("locked OafeReissueRequest requires public_out_sats==0 and n_out>=1");
             }
-        } else if asp_nonce != [0u8; 32] {
-            return Err("unlocked HaReissueRequest requires zero asp_nonce");
+            if asp_nonce == [0u8; 32] {
+                return Err("locked OafeReissueRequest requires nonzero asp_nonce");
+            }
+        } else {
+            if asp_nonce != [0u8; 32] {
+                return Err("unlocked HaReissueRequest requires zero asp_nonce");
+            }
+            if public_out_sats == 0 && n_out == 0 {
+                return Err("unlocked HaReissueRequest requires public_out_sats>0 or n_out>=1");
+            }
         }
         let mut out_commitments = Vec::with_capacity(n_out);
         for _ in 0..n_out {
@@ -1478,7 +1507,7 @@ mod tests {
     fn roundtrip_group_kvac_and_round<G: PrimeGroup, S: ReceiptSigner>(seed: u64, signer: S) {
         let mut rng = StdRng::seed_from_u64(seed);
         let gens = KvacGens::<G>::standard();
-        let sk = HaIssuerSecretKey::<G>::random(&mut rng);
+        let sk = HaIssuerSecretKey::<G>::random_unlocked(&mut rng);
         let pp = sk.public_params(&gens);
 
         // 1. HaIssuerPublicParams
@@ -1966,7 +1995,7 @@ mod tests {
         let mut rng = StdRng::seed_from_u64(seed);
         let ctx = b"oafe-wire-rt";
         let gens = KvacGens::<G>::standard();
-        let sk = HaIssuerSecretKey::<G>::random(&mut rng);
+        let sk = HaIssuerSecretKey::<G>::random_locked(&mut rng);
         let pp = sk.public_params(&gens);
         assert_eq!(
             HaIssuerPublicParams::<G>::from_wire_bytes(&pp.to_wire_bytes()).unwrap(),
@@ -2069,18 +2098,20 @@ mod tests {
         );
 
         // Reject `!prove_y_dlog && s_y != 0` in HaBlindIssueResponse
-        let sk = HaIssuerSecretKey::<Secp256k1Group>::random(&mut rng);
+        let sk_locked = HaIssuerSecretKey::<Secp256k1Group>::random_locked(&mut rng);
+        let sk_unlocked = HaIssuerSecretKey::<Secp256k1Group>::random_unlocked(&mut rng);
         let (req, _, _) =
             ha_create_blind_issue_request::<Secp256k1Group, _>(&mut rng, 10_000, false, b"c")
                 .unwrap();
-        let mut resp = ha_issuer_blind_issue(&mut rng, &sk, &req, Some(t_pt), None, b"c").unwrap();
+        let mut resp =
+            ha_issuer_blind_issue(&mut rng, &sk_locked, &req, Some(t_pt), None, b"c").unwrap();
         resp.s_y = Scalar::ONE;
         assert!(
             HaBlindIssueResponse::<Secp256k1Group>::from_wire_bytes(&resp.to_wire_bytes()).is_err()
         );
 
         // Reject `prove_y_dlog=true` with `y_pt=None`
-        let mut resp2 = ha_issuer_blind_issue_unlocked(&mut rng, &sk, &req, b"c").unwrap();
+        let mut resp2 = ha_issuer_blind_issue_unlocked(&mut rng, &sk_unlocked, &req, b"c").unwrap();
         resp2.prove_y_dlog = true;
         assert!(
             HaBlindIssueResponse::<Secp256k1Group>::from_wire_bytes(&resp2.to_wire_bytes())

@@ -43,7 +43,7 @@ jobs:
           elan toolchain install "$TOOLCHAIN"
           (cd lean && lean --version)
 
-      - name: Build Lean 4 proofs, native oracle & audit 297 theorems
+      - name: Build Lean 4 proofs, native oracle & audit 300 theorems
         working-directory: lean
         run: |
           lake build
@@ -70,8 +70,8 @@ jobs:
               for n, axs, _ in entries
               if axs and ({a.strip() for a in axs.split(",") if a.strip()} - allowed)
           ]
-          assert len(entries) == 297 and not bad, (len(entries), bad)
-          print(f"Lean 4 axiom audit passed ({len(entries)}/297 theorems clean).")
+          assert len(entries) == 300 and not bad, (len(entries), bad)
+          print(f"Lean 4 axiom audit passed ({len(entries)}/300 theorems clean).")
           PYEOF
 
       - name: Upload compiled Lean 4 refinement oracle
@@ -112,7 +112,7 @@ jobs:
         working-directory: rust/ark-shield-core
         run: |
           cargo check --locked --no-default-features --release
-          cargo test --locked --lib --no-default-features --release
+          cargo test --locked --no-default-features --release
           cargo check --locked --release --all-targets
 
       - name: Run full release test, audit regression, red-team, 500-user sim, PQ WHIR-STARK & fuzz/chaos suite

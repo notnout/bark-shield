@@ -2,9 +2,9 @@
 # Single-Command Reproducible Audit & Verification Gate for Bark-Shield.
 #
 # Executes all 5 verification gates in strict fail-fast order:
-#   1. Lean 4 build + refinement_oracle + compile-time AxiomAudit / AxiomCheck.lean (297 pure-Lean + optional 15 lean-vcv; 0 sorryAx, 0 Lean.ofReduceBool)
+#   1. Lean 4 build + refinement_oracle + compile-time AxiomAudit / AxiomCheck.lean (300 pure-Lean + optional 15 lean-vcv; 0 sorryAx, 0 Lean.ofReduceBool)
 #   2. Rust `-D warnings` release test/refinement/E2E/PQ/red-team/audit-regression/500-user/fuzz suite
-#   3. Re-export `spec/test_vectors.json` & run zero-dependency Python 3 cross-verifier (55 negative checks)
+#   3. Re-export `spec/test_vectors.json` & run zero-dependency Python 3 cross-verifier (56 negative checks)
 #   4. Isolated Stage-3 mobile Peak RAM sanity check (`bench_pq_prover 1` & `2`)
 #   5. Repository, CALLA Mermaid & 3-way domain-tag parity hygiene audit (zero personal paths, zero stale legacy identifiers, zero forbidden macros, zero broken links, zero hype words)
 
@@ -39,10 +39,10 @@ echo "  Bark-Shield Reproducible Audit & Verification Gate"
 echo "========================================================================"
 
 # ----------------------------------------------------------------------------
-# Step 1: Lean 4 Build, Native Oracle & Strict Axiom Footprint Audit (297 + 15 VCV-io)
+# Step 1: Lean 4 Build, Native Oracle & Strict Axiom Footprint Audit (300 + 15 VCV-io)
 # ----------------------------------------------------------------------------
 echo ""
-echo "[Step 1/5] Lean 4 build + refinement_oracle + AxiomCheck.lean (297 theorems, compile-time AxiomAudit, 0 sorryAx, 0 Lean.ofReduceBool)..."
+echo "[Step 1/5] Lean 4 build + refinement_oracle + AxiomCheck.lean (300 theorems, compile-time AxiomAudit, 0 sorryAx, 0 Lean.ofReduceBool)..."
 (
     cd "$LEAN_DIR"
     lake build
@@ -74,13 +74,13 @@ for name, axs, _ in entries:
         if extra:
             bad.append((name, sorted(extra)))
 
-if len(entries) != 297:
-    print(f"ERROR: Expected exactly 297 audited Lean theorems, found {len(entries)}", file=sys.stderr)
+if len(entries) != 300:
+    print(f"ERROR: Expected exactly 300 audited Lean theorems, found {len(entries)}", file=sys.stderr)
     sys.exit(1)
 if bad:
     print(f"ERROR: Non-standard Lean axioms detected: {bad}", file=sys.stderr)
     sys.exit(1)
-print(f"[PASS] Step 1a: Pure Lean 4 build + refinement_oracle green; {len(entries)}/297 audited theorems clean (0 sorryAx, 0 Lean.ofReduceBool).")
+print(f"[PASS] Step 1a: Pure Lean 4 build + refinement_oracle green; {len(entries)}/300 audited theorems clean (0 sorryAx, 0 Lean.ofReduceBool).")
 PYEOF
 )
 

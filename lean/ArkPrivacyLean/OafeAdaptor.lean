@@ -128,24 +128,31 @@ theorem oafe_forfeit_musig2_extract_exact
 
 /--
   **Theorem 4 (`oafe_expiry_guard_fair_exchange`):**
-  If a client enforces `OAFE-Expiry-Guard` before signing Phase-4 adaptor forfeits:
-    - `curHeight + exitDelta + safetyMargin < expiryOld`, AND
-    - `expiryOld + exitDelta < expiryNew`,
+  If a client enforces `OAFE-Expiry-Guard` with BIP-65 height-domain separation before signing
+  Phase-4 adaptor forfeits:
+    - `curHeight + exitDelta + safetyMargin < expiryOld`,
+    - `expiryOld + exitDelta < expiryNew`, AND
+    - `expiryNew < 500000000` (strictly below Bitcoin's BIP-65 timestamp threshold),
   then:
-    1. Unilateral exit of the old VTXO finishes strictly before `expiryOld`.
-    2. `expiryOld < expiryNew`.
-    3. For every `sweepHeight ≤ expiryOld`, claiming the new `HarkAdaptorLeaf` finishes
+    1. All three locktimes lie strictly in the BIP-65 block-height domain (`< 500000000`).
+    2. Unilateral exit of the old VTXO finishes strictly before `expiryOld`.
+    3. `expiryOld < expiryNew`.
+    4. For every `sweepHeight ≤ expiryOld`, claiming the new `HarkAdaptorLeaf` finishes
        strictly before `expiryNew`.
 -/
 theorem oafe_expiry_guard_fair_exchange
     (curHeight exitDelta safetyMargin expiryOld expiryNew : Nat)
     (hOld : curHeight + exitDelta + safetyMargin < expiryOld)
-    (hNew : expiryOld + exitDelta < expiryNew) :
+    (hNew : expiryOld + exitDelta < expiryNew)
+    (hHeight : expiryNew < 500000000) :
+    curHeight < 500000000 ∧
+    expiryOld < 500000000 ∧
+    expiryNew < 500000000 ∧
     curHeight + exitDelta < expiryOld ∧
     expiryOld < expiryNew ∧
     ∀ sweepHeight : Nat, sweepHeight ≤ expiryOld →
       sweepHeight + exitDelta < expiryNew := by
-  refine ⟨by omega, by omega, ?_⟩
+  refine ⟨by omega, by omega, hHeight, by omega, by omega, ?_⟩
   intro sweepHeight hSw
   omega
 

@@ -2471,7 +2471,7 @@ fn test_round2_show_presentation_size_and_adaptor_identity_consistency() {
     let show_unlocked = ha_build_show_unlocked(&mut rng, &pp, &cred, b"sz").unwrap();
     assert!(show_unlocked.t_pt.is_none());
     assert!(show_unlocked.s_delta.is_zero());
-    assert!(ha_verify_show_direct(&sk, &show_unlocked, b"sz"));
+    assert!(ha_verify_show_direct(&sk, &show_unlocked, false, b"sz"));
 
     // 2. adaptor_partial_verify vs adaptor_partial_agg consistent rejection on raw_r_eff.is_identity()!
     let d1 = Scalar::random(&mut rng);
@@ -4855,7 +4855,7 @@ fn assert_e1_tilde_inflation_exploit_rejected<G: PrimeGroup>() {
         .expect("honest unblind must succeed");
     let honest_pres =
         ha_build_show_unlocked(&mut rng, &pp, &cred, ctx).expect("honest show");
-    assert!(ha_verify_show_direct(&sk, &honest_pres, ctx));
+    assert!(ha_verify_show_direct(&sk, &honest_pres, false, ctx));
 
     // Attempt the old unlimited value-inflation exploit:
     //   lambda = (target_m1 - m1) * r1^{-1}  (inflate 100k sats -> 10 BTC)
@@ -4879,7 +4879,7 @@ fn assert_e1_tilde_inflation_exploit_rejected<G: PrimeGroup>() {
         let forged_pres =
             ha_build_show_unlocked(&mut rng, &pp, &forged_cred, ctx).expect("show forged");
         assert!(
-            !ha_verify_show_direct(&sk, &forged_pres, ctx),
+            !ha_verify_show_direct(&sk, &forged_pres, false, ctx),
             "SECURITY FAILURE: e1_tilde inflation forgery accepted!"
         );
         if inflated_m1_u64 == 1_000_000_000u64 {

@@ -4,11 +4,11 @@
 //!
 //! Compiles and verifies identically over:
 //! - `Secp256k1Group`:
-//!   * `BulletproofRange51` (`m = 1`): `688 B` (**9.56x smaller** than `RangeProof51`)
+//!   * `AggregatedBulletproof51` (`m = 1`): `688 B`
 //!   * `AggregatedBulletproof51` (`m = 2`): `754 B`
 //!   * `AggregatedBulletproof51` (`m = 4`): `820 B` (**3.36x smaller** than `4 × 688 = 2,752 B`)
 //! - `P521Group`:
-//!   * `BulletproofRange51` (`m = 1`): `1,402 B` (**9.64x smaller** than `RangeProof51`)
+//!   * `AggregatedBulletproof51` (`m = 1`): `1,402 B`
 //!   * `AggregatedBulletproof51` (`m = 2`): `1,536 B`
 //!   * `AggregatedBulletproof51` (`m = 4`): `1,670 B`
 //!

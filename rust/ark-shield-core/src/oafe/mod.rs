@@ -26,8 +26,9 @@ pub use crate::kvac::{
     MAX_OAFE_REISSUE_INPUTS, MAX_OAFE_REISSUE_OUTPUTS,
 };
 pub use round::{
-    check_expiry_guard, run_user_phase1_and_2b, run_user_phase4_forfeit, BatchState,
-    ForfeitWalEntry, OafeCoordinator, OafeUserRun, Phase4ForfeitOutcome,
+    check_expiry_guard, oafe_input_attestation_digest, run_user_phase1_and_2b,
+    run_user_phase4_forfeit, BatchState, ForfeitWalEntry, OafeCoordinator, OafePhase, OafeUserRun,
+    Phase4ForfeitOutcome,
 };
 pub use tx::{
     asp_sign_all_leaf_adaptors, build_oafe_round_tx, complete_and_verify_leaf_claim,
@@ -48,7 +49,7 @@ mod tests {
         let mut rng = StdRng::seed_from_u64(seed);
         let ctx = b"oafe-unit-smoke";
         let gens = crate::kvac::KvacGens::<G>::standard();
-        let sk = HaIssuerSecretKey::<G>::random(&mut rng);
+        let sk = HaIssuerSecretKey::<G>::random_locked(&mut rng);
         let pp = sk.public_params(&gens);
 
         let y = G::Scalar::random(&mut rng);
@@ -74,7 +75,7 @@ mod tests {
         )
         .unwrap();
         let (show, alpha_out, beta_out) = ha_build_show_direct(&mut rng, &pp, &cred, ctx).unwrap();
-        assert!(ha_verify_show_direct(&sk, &show, ctx));
+        assert!(ha_verify_show_direct(&sk, &show, true, ctx));
         let t_secret = alpha_out.mul(y).add(beta_out);
         assert_eq!(G::Point::GENERATOR.smul(t_secret), show.t_pt.unwrap());
     }

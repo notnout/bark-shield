@@ -1,6 +1,6 @@
 # Bark-Shield Proof Dependency Graph
 
-Machine-checked dependency map across both Lean 4 workspaces — the zero-Mathlib core library [`lean/ArkPrivacyLean/`](../lean/ArkPrivacyLean/) (**297 audited theorems/instances** across 27 proof modules + `AxiomAudit` + `AxiomCheck`, Lean `v4.33.1`, compile-time `run_cmd` axiom gate) and the split VCV-io workspace [`lean-vcv/BarkShieldVcv/`](../lean-vcv/BarkShieldVcv/) (**15 audited declarations** across 4 proof modules + `Audit`, Lean `v4.36.0`, importing `../lean` directly via `srcDir = "../lean"`).
+Machine-checked dependency map across both Lean 4 workspaces — the zero-Mathlib core library [`lean/ArkPrivacyLean/`](../lean/ArkPrivacyLean/) (**300 audited theorems/instances**, `59` constructive, across 27 proof modules + `AxiomAudit` + `AxiomCheck`, Lean `v4.33.1`, compile-time `run_cmd` axiom gate) and the split VCV-io workspace [`lean-vcv/BarkShieldVcv/`](../lean-vcv/BarkShieldVcv/) (**15 audited declarations** across 4 proof modules + `Audit`, Lean `v4.36.0`, importing `../lean` directly via `srcDir = "../lean"`).
 
 Companion verification inventory: [`FORMAL_VERIFICATION.md`](./FORMAL_VERIFICATION.md)
 
@@ -37,13 +37,13 @@ flowchart TD
     subgraph CERT["Pure-Lean Primality, Framing, Bias & Non-Vacuity (lean/)"]
         M_GRP["✓ Group.lean (3)<br/>PrimeOrder, PrimeGroup, mod-q Balance"]:::done
         M_P521C["✓ P521OrderPrimeCert.lean (1)<br/>63-Node Pratt/Lucas Cert for P521_N"]:::done
-        M_LUC["✓ LucasPrimality.lean (30)<br/>SECP_N, SECP_P, KOALA_P, P521_P, P521_N"]:::done
-        M_FRAM["✓ TranscriptFraming.lean (7)<br/>U64_BE Injectivity, 60 Tags, XOF OutLen"]:::done
+        M_LUC["✓ LucasPrimality.lean (32)<br/>SECP_N, SECP_P, KOALA_P, P521_P, P521_N"]:::done
+        M_FRAM["✓ TranscriptFraming.lean (7)<br/>U64_BE Injectivity, 54 Tags, XOF OutLen"]:::done
         M_BIAS["✓ WideScalarBias.lean (9)<br/>66B vs 98B TV, 7-Spare-Bit Trap, Pack66"]:::done
         M_ST["◐ StealthAddress.lean (9)<br/>bshield1 ECDH, Shared-Scan DDH, Intra-Ark"]:::part
         M_ARB["✓ ArbitraryAmountPrivacy.lean (4)<br/>Mod-500 Law, Fee Leak, Phase2 Burn"]:::done
         M_TOY["✓ ToyNonVacuity.lean (8)<br/>ToyGroup Instantiations (SECP_N & P521_N)"]:::done
-        M_AUD["✓ AxiomAudit.lean & AxiomCheck.lean<br/>Compile-Time run_cmd Gate (297 Decls)"]:::done
+        M_AUD["✓ AxiomAudit.lean & AxiomCheck.lean<br/>Compile-Time run_cmd Gate (300 Decls)"]:::done
     end
     style CERT fill:none,stroke:#868e96
 
@@ -56,8 +56,8 @@ flowchart TD
         M_SESS["✓ SessionSafety.lean (9)<br/>Pre-Broadcast Forfeit vs hArk Deadlock, WALs"]:::done
         M_PRIV["✓ StateMachinePrivacy.lean (7)<br/>3-State Quarantine & Wakeup Density"]:::done
         M_REF["◐ RustRefinement.lean (10) + Oracle<br/>19,500 Diff Checks on verified-core Only"]:::part
-        M_OHK["◐ OafeHaKvac.lean (12)<br/>r_iss, s_asp, 0-Bit Bijection, Raw AGM"]:::part
-        M_OAD["✓ OafeAdaptor.lean (4)<br/>Leaf, Affine, Tweaked MuSig2, Expiry"]:::done
+        M_OHK["◐ OafeHaKvac.lean (16)<br/>r_iss, s_asp, delta*G, exactDistEq, AGM"]:::part
+        M_OAD["✓ OafeAdaptor.lean (4)<br/>Leaf, Affine, Tweaked MuSig2, BIP-65"]:::done
         M_ORS["✓ OafeRoundSafety.lean (6)<br/>Deadlock-Free, Single-Root, SECP & P521"]:::done
     end
     style ALG fill:none,stroke:#868e96
@@ -181,12 +181,12 @@ Every amber (`◐`) and grey (`○`) node in the graph above corresponds to an e
 | Node | Status | Exact Proved Scope Today | What Remains Open |
 | :--- | :---: | :--- | :--- |
 | **`ForkingLemma.lean`** | `◐` | Fixed-statement Bellare–Neven ROM forking for Schnorr & 9-eq `HonestIssue` (`lean/`); generic adaptive Σ-protocol ROM forking is now proved in `lean-vcv/BarkShieldVcv/PedersenAndBulletproofBridge.lean` (`barkShield_sigma_adaptive_fs_bound`) | Instantiate `barkShield_sigma_adaptive_fs_bound` concretely for the 5-equation `Show`, `BlindReq`, `OutEq`, and `Balance` Σ-protocols |
-| **`CmzAgmUnforgeability.lean`** | `◐` | Static non-adaptive plain-MAC AGM EUF-CMA bound `<= 3/q` (`lean/`) | Adaptive blind-issuance AGM/ROM unforgeability covering forged `ShowPresentation` transcripts (`O_CMZ`) |
+| **`CmzAgmUnforgeability.lean`** | `◐` | Static non-adaptive plain-MAC AGM EUF-CMA bound `<= 3/q` and full `BlindIssueResponse` AGM `<= 4/q` (`lean/`) | Adaptive blind-issuance AGM/ROM unforgeability covering forged `ShowPresentation` transcripts (`O_CMZ`) |
 | **`IpaExtraction.lean`** | `◐` | Inductive 6/7/8-round 4-ary tree extraction for fixed `(P, x)` (`lean/`) plus VCV-io Vector-Pedersen 64/256-slot binding `<= DLog + 1/|F|` (`lean-vcv/`) | Middle `(x, y, z)` Fiat–Shamir fork bridging `VectorPedersen` binding directly into `BulletproofSoundness.lean` (`O_BP`) |
 | **`WhirSoundnessComposition.lean`** | `◐` | Non-vacuous Round-0 (`2^64`) + Round-1 (`2^70`) + `18`-bit $\eta^{-3}$ slack BCIKS20 arithmetic bounds, `F_p5` Grover/CMS19 bottleneck, 85.3-bit BHT SHA-256 ceiling, and unconditional classical `Cl128` over `F_p7` (without slack) / `F_p8` (with slack) | Mechanizing BCIKS20 list-decoding itself in Lean 4 and upgrading the Stage-3 research prover to `F_p8`–`F_p10` + SHA-384 + `n >= 24` SHRINCS (`O_MDS`) |
-| **`ZeroKnowledgeSimulation.lean`** | `◐` | Exact zero-statistical-distance SHVZK for full CMZ14 issuer-unlinkability, 5-eq `reveal_m1 = true`, 5-eq `Show`, 9-eq `HonestIssue`, Schnorr, PTLC, Bulletproofs; WHIR/CFS17 HVZK proved conditional on an independent uniform / full-rank linear mask `M` | Replacing `spartan_whir.rs`'s empirically tested (`16/16` trials) structured subcube blinding with an algebraically proved MDS mask oracle (`O_MDS`) |
+| **`ZeroKnowledgeSimulation.lean`** | `◐` | Exact zero-statistical-distance SHVZK for full CMZ14 issuer-unlinkability, legacy 5-eq `reveal_m1 = true`, 5-eq `Show`, 9-eq `HonestIssue`, Schnorr, PTLC, Bulletproofs; WHIR/CFS17 HVZK proved conditional on an independent uniform / full-rank linear mask `M` | Replacing `spartan_whir.rs`'s empirically tested (`16/16` trials) structured subcube blinding with an algebraically proved MDS mask oracle (`O_MDS`) |
 | **`CompositionSecurity.lean`** | `◐` | Modular bad-event union-bound round soundness (`secp256k1` & unconditional `P-521`), 5-hybrid Ark→LN privacy over 4-component views, Sybil/ROS/Wagner/Frozen-Heart barriers | Monolithic UC transcript-level composition over full `(nf, Bulletproofs, pre-sigs, BlameAbort)` views (`O_CMZ`, `O_MUSIG`) |
 | **`StealthAddress.lean`** | `◐` | ECDH completeness, view-only detection, uniform-tweak unlinkability, constructive DDH reduction (`SECP_N` & `P521_N`, non-vacuous in `ToyNonVacuity.lean`), and `payment_hash`-graph severance lemma conditional on canonical/`Phase2UnredeemedBurn` amounts | Models a single shared `scanPk` under a bijective-`H` ROM idealization (NOT adaptive two-address Gap-DH) and omits the $O(1/q)$ zero-scalar rejection-sampling gap vs. Rust |
 | **`RustRefinement.lean`** | `◐` | Hand-transcribed forward simulation (genuinely importing `ArbitraryAmountPrivacy.lean`, proving `burn < 500`, `burn = chg % 500`, and `500 ∣ amt -> burn = 0`) + `19,500` bit-exact compiled-oracle checks across `ark-shield-verified-core` (`quarantine`, `arb_send`, `mod500_pairs`, `wal`, `connector_gate`, `koala_gadgets`, `wire_framing`) | Automated MIR extraction (Charon/Aeneas) covering `kvac.rs`, `bulletproof.rs`, `ptlc.rs`, and `whir_stark/*`, plus constant-time `k256` / `secp256k1-zkp` FFI and `bitcoind -regtest` `submitpackage` CI (`O_MIR`) |
 | **`O_MUSIG` (Concurrent MuSig2)** | `○` | Single-session BIP-327/BIP-340 2-nonce & 3-of-3 keypath adaptor algebra (`PtlcBridge.lean`) and VCV-io single-party adaptive Schnorr + adaptor `<= DLog` (`lean-vcv/`) | Full multi-party concurrent adaptive 2-nonce MuSig2 / adaptor EUF-CMA proof in `lean-vcv/` |
-| **`OafeHaKvac.lean`** | `◐` | Completeness (`r_iss` + `s_asp`), 8-eq `x3` binding, `Show` iff/SHVZK, 0-bit post-extraction bijection, raw-polynomial AGM collapse & unforgeability (`SECP_N` & `P521_N`), `1/q` merge non-cancellation, nullifier collision bound | Static non-adaptive AGM model; adaptive blind-issuance AGM/ROM remains open (`O_CMZ`) |
+| **`OafeHaKvac.lean`** | `◐` | Completeness (`r_iss` + `s_asp`), 8-eq `x3` binding, `Show` iff (`δ·G`/`x3_g`), `exactDistEq` 3-response unlocked SHVZK, unlocked-key CMZ14 equivalence & AGM unforgeability, 0-bit post-extraction bijection, raw-polynomial AGM collapse & unforgeability (`SECP_N` & `P521_N`), `1/q` merge non-cancellation, nullifier collision bound | Static non-adaptive AGM model; adaptive blind-issuance AGM/ROM remains open (`O_CMZ`) |

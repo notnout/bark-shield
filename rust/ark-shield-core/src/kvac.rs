@@ -119,6 +119,14 @@ impl<G: PrimeGroup> ElGamalCt<G> {
     }
 }
 
+/// Cryptographic key-isolation mode preventing an unlocked plain-CMZ14 credential (`m1 > 0`)
+/// from being replayed as a self-unlockable locked `HA-KVAC` credential (`T = delta * G`).
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum HaKeyMode {
+    Locked,
+    Unlocked,
+}
+
 /// Issuer secret key `(x0, x1, x2, x3, x0_blind)` for unified `HA-KVAC`, zeroized on drop.
 #[derive(Clone)]
 pub struct HaIssuerSecretKey<G: PrimeGroup> {
@@ -127,6 +135,7 @@ pub struct HaIssuerSecretKey<G: PrimeGroup> {
     pub x2: G::Scalar,
     pub x3: G::Scalar,
     pub x0_blind: G::Scalar,
+    pub mode: HaKeyMode,
 }
 
 impl<G: PrimeGroup> Drop for HaIssuerSecretKey<G> {
@@ -182,14 +191,33 @@ impl<G: PrimeGroup> HaIssuerPublicParams<G> {
 }
 
 impl<G: PrimeGroup> HaIssuerSecretKey<G> {
-    pub fn random<R: RngCore>(rng: &mut R) -> Self {
+    /// Sample a locked-mode issuer secret key (for OAFE rounds; refuses unlocked issuance/verify).
+    pub fn random_locked<R: RngCore>(rng: &mut R) -> Self {
         Self {
             x0: G::Scalar::random(rng),
             x1: G::Scalar::random(rng),
             x2: G::Scalar::random(rng),
             x3: G::Scalar::random(rng),
             x0_blind: G::Scalar::random(rng),
+            mode: HaKeyMode::Locked,
         }
+    }
+
+    /// Sample an unlocked-mode issuer secret key (for Anti-DoS / interactive `WsArkCoordinator`).
+    pub fn random_unlocked<R: RngCore>(rng: &mut R) -> Self {
+        Self {
+            x0: G::Scalar::random(rng),
+            x1: G::Scalar::random(rng),
+            x2: G::Scalar::random(rng),
+            x3: G::Scalar::random(rng),
+            x0_blind: G::Scalar::random(rng),
+            mode: HaKeyMode::Unlocked,
+        }
+    }
+
+    /// Default unlocked-mode key constructor (call [`Self::random_locked`] for OAFE value keys).
+    pub fn random<R: RngCore>(rng: &mut R) -> Self {
+        Self::random_unlocked(rng)
     }
 
     pub fn public_params(&self, gens: &KvacGens<G>) -> HaIssuerPublicParams<G> {
@@ -627,6 +655,12 @@ pub fn ha_issuer_blind_issue<G: PrimeGroup, R: RngCore>(
         (None, Some(_)) => {
             return Err("cannot prove dlog of unlocked (None) lock_point");
         }
+        (Some(_), _) if sk.mode != HaKeyMode::Locked => {
+            return Err("locked HA-KVAC issuance requires HaKeyMode::Locked secret key");
+        }
+        (None, None) if sk.mode != HaKeyMode::Unlocked => {
+            return Err("unlocked HA-KVAC issuance requires HaKeyMode::Unlocked secret key");
+        }
         (Some(lp), _) if lp.is_identity() => {
             return Err("HA-KVAC lock_point cannot be identity");
         }
@@ -823,6 +857,12 @@ pub fn ha_user_verify_and_unblind<G: PrimeGroup>(
     if m1_sats >= VALUE_BOUND {
         return Err("m1_sats exceeds 51-bit VALUE_BOUND");
     }
+    if G::Scalar::from_u64(m1_sats) != user_state.m1 {
+        return Err("m1_sats does not match user_state.m1");
+    }
+    if req.user_pk != gens.g.smul(user_state.k) {
+        return Err("req.user_pk does not match user_state.k");
+    }
     if pp.has_identity() {
         return Err("issuer pp contains identity");
     }
@@ -937,6 +977,9 @@ pub fn ha_user_verify_and_unblind<G: PrimeGroup>(
         return Err("unblinded HA-KVAC credential V cannot be identity");
     }
     let m2 = user_state.nu.add(resp.s_asp);
+    if m2.is_zero() {
+        return Err("derived HA-KVAC credential m2 cannot be zero");
+    }
     Ok(HaCredential {
         m1: m1_sats,
         m2,
@@ -1225,12 +1268,21 @@ pub fn ha_build_show_unlocked<G: PrimeGroup, R: RngCore>(
     Ok(proof)
 }
 
-/// Verify a direct `Show` proof (both locked `Some(T)` and unlocked `None`).
+/// Verify a direct `Show` proof, enforcing exact lock-mode & key-mode isolation (`expect_locked`).
 pub fn ha_verify_show_direct<G: PrimeGroup>(
     sk: &HaIssuerSecretKey<G>,
     proof: &HaShowDirect<G>,
+    expect_locked: bool,
     ctx: &[u8],
 ) -> bool {
+    let expected_key_mode = if expect_locked {
+        HaKeyMode::Locked
+    } else {
+        HaKeyMode::Unlocked
+    };
+    if sk.mode != expected_key_mode {
+        return false;
+    }
     if proof.m1_sats >= VALUE_BOUND {
         return false;
     }
@@ -1241,17 +1293,18 @@ pub fn ha_verify_show_direct<G: PrimeGroup>(
     {
         return false;
     }
-    match proof.t_pt {
-        Some(t_pt) => {
+    match (expect_locked, proof.t_pt) {
+        (true, Some(t_pt)) => {
             if proof.m1_sats == 0 || t_pt.is_identity() {
                 return false;
             }
         }
-        None => {
+        (false, None) => {
             if !proof.s_delta.is_zero() {
                 return false;
             }
         }
+        _ => return false,
     }
     let gens = KvacGens::<G>::standard();
     let pp = sk.public_params(&gens);
@@ -1577,8 +1630,8 @@ fn build_hidden_inputs<G: PrimeGroup, R: RngCore>(
     let mut inputs = Vec::with_capacity(in_creds.len());
     let mut sum_rho_in = G::Scalar::ZERO;
     let mut t_pts = Vec::with_capacity(in_creds.len());
-    let mut alphas_p = Vec::with_capacity(in_creds.len());
-    let mut betas_p = Vec::with_capacity(in_creds.len());
+    let mut alphas_p: Vec<G::Scalar> = Vec::with_capacity(in_creds.len());
+    let mut betas_p: Vec<G::Scalar> = Vec::with_capacity(in_creds.len());
 
     for (idx, cred) in in_creds.iter().enumerate() {
         let mut z = G::Scalar::random(rng);
@@ -1623,6 +1676,12 @@ fn build_hidden_inputs<G: PrimeGroup, R: RngCore>(
             r_v.zeroize();
             rho.zeroize();
             sum_rho_in.zeroize();
+            for s in &mut alphas_p {
+                s.zeroize();
+            }
+            for s in &mut betas_p {
+                s.zeroize();
+            }
             return Err("degenerate identity point in HA-KVAC reissue input");
         }
 
@@ -1716,7 +1775,7 @@ fn build_outputs_and_balance<G: PrimeGroup, R: RngCore>(
 ) -> Result<(HaReissueRequest<G>, Vec<HaBlindIssueUserState<G>>), &'static str> {
     let mut out_requests = Vec::with_capacity(out_amounts.len());
     let mut out_states = Vec::with_capacity(out_amounts.len());
-    let mut out_vals_and_blinds = Vec::with_capacity(out_amounts.len());
+    let mut out_vals_and_blinds: Vec<(u64, G::Scalar)> = Vec::with_capacity(out_amounts.len());
     let mut out_bind_chals = Vec::with_capacity(out_amounts.len());
     let mut out_bind_resps = Vec::with_capacity(out_amounts.len());
     let mut sum_rho_out = G::Scalar::ZERO;
@@ -1729,6 +1788,9 @@ fn build_outputs_and_balance<G: PrimeGroup, R: RngCore>(
             r1.zeroize();
             sum_rho_in.zeroize();
             sum_rho_out.zeroize();
+            for (_, b) in &mut out_vals_and_blinds {
+                b.zeroize();
+            }
             return Err("degenerate identity output commitment in HA-KVAC reissue");
         }
         let diff_base = gens.h.sub(req.user_pk);
@@ -1736,6 +1798,9 @@ fn build_outputs_and_balance<G: PrimeGroup, R: RngCore>(
             r1.zeroize();
             sum_rho_in.zeroize();
             sum_rho_out.zeroize();
+            for (_, b) in &mut out_vals_and_blinds {
+                b.zeroize();
+            }
             return Err("HA-KVAC reissue output user_pk cannot equal H");
         }
         let diff_pt = ped.sub(req.ct1.c2);
@@ -1863,7 +1928,7 @@ pub fn ha_build_reissue_request<G: PrimeGroup, R: RngCore>(
     }
 
     let gens = KvacGens::<G>::standard();
-    let (inputs, sum_rho_in, t_pts, alphas_p, betas_p) =
+    let (inputs, sum_rho_in, t_pts, mut alphas_p, mut betas_p) =
         build_hidden_inputs(rng, &gens, pp, in_creds, true, ctx)?;
 
     let mut expected_t_comb = G::Point::IDENTITY;
@@ -1874,6 +1939,12 @@ pub fn ha_build_reissue_request<G: PrimeGroup, R: RngCore>(
         expected_t_comb = expected_t_comb.add(t_pts[idx].smul(w));
         combined_alpha = combined_alpha.add(w.mul(alphas_p[idx]));
         combined_beta = combined_beta.add(w.mul(betas_p[idx]));
+    }
+    for s in &mut alphas_p {
+        s.zeroize();
+    }
+    for s in &mut betas_p {
+        s.zeroize();
     }
     if expected_t_comb.is_identity() {
         let mut s = sum_rho_in;
@@ -1986,6 +2057,14 @@ fn verify_reissue_common<G: PrimeGroup>(
     {
         return Err("invalid HaReissue arity");
     }
+    let expected_mode = if locked {
+        HaKeyMode::Locked
+    } else {
+        HaKeyMode::Unlocked
+    };
+    if sk.mode != expected_mode {
+        return Err("HA-KVAC reissue key mode mismatch");
+    }
     if locked {
         if req.public_out_sats != 0 {
             return Err("locked OafeReissue requires public_out_sats == 0");
@@ -1993,8 +2072,16 @@ fn verify_reissue_common<G: PrimeGroup>(
         if req.out_commitments.is_empty() {
             return Err("locked OafeReissue requires at least 1 output");
         }
-    } else if req.asp_nonce != [0u8; 32] {
-        return Err("unlocked HaReissue requires zero asp_nonce");
+        if req.asp_nonce == [0u8; 32] {
+            return Err("locked OafeReissue requires nonzero asp_nonce");
+        }
+    } else {
+        if req.asp_nonce != [0u8; 32] {
+            return Err("unlocked HaReissue requires zero asp_nonce");
+        }
+        if req.public_out_sats == 0 && req.out_commitments.is_empty() {
+            return Err("unlocked HaReissue requires public_out_sats > 0 or >= 1 output");
+        }
     }
     if req.range_proof.is_some() != !req.out_commitments.is_empty() {
         return Err("HaReissue range_proof presence must match !out_commitments.is_empty()");
@@ -2279,7 +2366,7 @@ impl<G: PrimeGroup> AntiDosPresentation<G> {
             return Err("anti-DoS ticket nullifier already spent (double-spend rejected)");
         }
         let ctx = Self::context(&self.payment_hash, self.epoch_expiry);
-        if !ha_verify_show_direct(sk, &self.show, &ctx) {
+        if !ha_verify_show_direct(sk, &self.show, false, &ctx) {
             return Err("invalid HA-KVAC anti-DoS ticket proof");
         }
         spent_nullifiers.insert(nf_bytes);

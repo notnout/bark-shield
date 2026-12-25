@@ -28,3 +28,31 @@ required-features = ["p521", "pq-research"]
 [[example]]
 name = "sim_500_users"
 required-features = ["simulator"]
+
+[[test]]
+name = "audit_fixes_regression"
+required-features = ["p521", "pq-research"]
+
+[[test]]
+name = "fuzz_and_chaos"
+required-features = ["p521", "pq-research"]
+
+[[test]]
+name = "lean_refinement_diff"
+required-features = ["p521"]
+
+[[test]]
+name = "pq_whir_stark_e2e"
+required-features = ["pq-research"]
+
+[[test]]
+name = "protocol_e2e_and_adversarial"
+required-features = ["p521", "pq-research"]
+
+[[test]]
+name = "redteam_mitigations"
+required-features = ["p521", "pq-research"]
+
+[[test]]
+name = "sim_500_users_test"
+required-features = ["simulator"]

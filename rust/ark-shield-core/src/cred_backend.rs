@@ -95,6 +95,9 @@ impl<G: PrimeGroup> CmzKvacBackend<G> {
         expected_epoch: u64,
         context: &[u8],
     ) -> Result<HaBlindIssueResponse<G>, &'static str> {
+        if expected_epoch >= VALUE_BOUND {
+            return Err("anti-DoS epoch exceeds 51-bit VALUE_BOUND");
+        }
         if req.revealed_m1 != Some(G::Scalar::from_u64(expected_epoch)) {
             return Err("anti-DoS epoch mismatch");
         }

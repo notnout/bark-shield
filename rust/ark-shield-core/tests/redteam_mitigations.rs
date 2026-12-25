@@ -133,10 +133,10 @@ fn test_redteam_kvac_duplicate_nullifier_item_cap_and_revealed_bypass() {
     bad_nonce.asp_nonce[0] = 1;
     assert!(ha_verify_reissue_unlocked(&sk, &bad_nonce, ctx).is_err());
     let mut locked_show = ha_build_show_unlocked(&mut rng, &pp, &cred, ctx).unwrap();
-    assert!(ha_verify_show_direct(&sk, &locked_show, ctx));
+    assert!(ha_verify_show_direct(&sk, &locked_show, false, ctx));
     locked_show.t_pt = Some(Point::GENERATOR);
     assert!(
-        !ha_verify_show_direct(&sk, &locked_show, ctx),
+        !ha_verify_show_direct(&sk, &locked_show, false, ctx),
         "ha_verify_show_direct must reject injected lock point t_pt when s_delta == 0!"
     );
     let bad_empty_proof = HaReissueRequest {
