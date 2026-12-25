@@ -24,11 +24,16 @@ use crate::kvac::{
     IssuerPublicParams, NewCredOutputProof, RangeProof51, RangeProofMode, ShowPresentation,
     ValueReissueProof, MAX_KVAC_REISSUE_ITEMS,
 };
+use crate::oafe::{
+    ForfeitWalEntry, HaBlindIssueRequest, HaBlindIssueResponse, HaIssuerPublicParams, HaShowDirect,
+    HaShowHidden, HarkAdaptorLeafPolicy, OafeReissueRequest, OldVtxo, MAX_OAFE_REISSUE_INPUTS,
+    MAX_OAFE_REISSUE_OUTPUTS,
+};
 use crate::ptlc::{
     AdaptorPreSig, GenericAdaptorPreSig, LockMode, MuSig2AggNonce, MuSig2PubNonce, Parity,
     PtlcVtxoPolicy,
 };
-use crate::secp_group::{tagged_hash, Point, Scalar, MAX_ROUND_ITEMS, VALUE_BITS};
+use crate::secp_group::{tagged_hash, Point, Scalar, MAX_ROUND_ITEMS, VALUE_BITS, VALUE_BOUND};
 use crate::wallet_policy::{EphemeralMailbox, VtxoTaint, WalletVtxo};
 use crate::ws_ark::{
     AnonOutputSpec, EquivocationFraudProof, OutputInclusionReceipt, Phase1InputRegistration,
@@ -1290,6 +1295,376 @@ impl CanonicalWire for EphemeralMailbox {
     }
 }
 
+// ============================================================================
+// `[H1]` `HA-KVAC` OAFE Canonical Wire Codecs (`BSHW` v1)
+// ============================================================================
+
+impl<G: PrimeGroup> CanonicalWire for HaIssuerPublicParams<G> {
+    fn encode_body(&self, w: &mut WireWriter) {
+        w.write_point::<G>(self.c_x0);
+        w.write_point::<G>(self.x1_pub);
+        w.write_point::<G>(self.x2_pub);
+        w.write_point::<G>(self.x3_g);
+        w.write_point::<G>(self.x3_h);
+    }
+
+    fn decode_body(r: &mut WireReader<'_>) -> Result<Self, &'static str> {
+        Ok(Self {
+            c_x0: r.read_point_nonzero::<G>()?,
+            x1_pub: r.read_point_nonzero::<G>()?,
+            x2_pub: r.read_point_nonzero::<G>()?,
+            x3_g: r.read_point_nonzero::<G>()?,
+            x3_h: r.read_point_nonzero::<G>()?,
+        })
+    }
+}
+
+impl<G: PrimeGroup> CanonicalWire for HaBlindIssueRequest<G> {
+    fn encode_body(&self, w: &mut WireWriter) {
+        w.write_point::<G>(self.user_pk);
+        self.ct1.encode_body(w);
+        self.ct2.encode_body(w);
+        w.write_opt_scalar::<G>(self.revealed_m1);
+        w.write_scalar::<G>(self.challenge);
+        w.write_scalar::<G>(self.resp_k);
+        w.write_scalar::<G>(self.resp_m1);
+        w.write_scalar::<G>(self.resp_nu);
+        w.write_scalar::<G>(self.resp_r1);
+        w.write_scalar::<G>(self.resp_r2);
+    }
+
+    fn decode_body(r: &mut WireReader<'_>) -> Result<Self, &'static str> {
+        let user_pk = r.read_point_nonzero::<G>()?;
+        let ct1 = ElGamalCt::<G>::decode_body(r)?;
+        let ct2 = ElGamalCt::<G>::decode_body(r)?;
+        let revealed_m1 = r.read_opt_scalar::<G>()?;
+        let challenge = r.read_scalar::<G>()?;
+        let resp_k = r.read_scalar::<G>()?;
+        let resp_m1 = r.read_scalar::<G>()?;
+        let resp_nu = r.read_scalar::<G>()?;
+        let resp_r1 = r.read_scalar::<G>()?;
+        let resp_r2 = r.read_scalar::<G>()?;
+        if revealed_m1.is_some() && !resp_m1.is_zero() {
+            return Err("HaBlindIssueRequest with revealed_m1 must have resp_m1 == 0");
+        }
+        Ok(Self {
+            user_pk,
+            ct1,
+            ct2,
+            revealed_m1,
+            challenge,
+            resp_k,
+            resp_m1,
+            resp_nu,
+            resp_r1,
+            resp_r2,
+        })
+    }
+}
+
+impl<G: PrimeGroup> CanonicalWire for HaBlindIssueResponse<G> {
+    fn encode_body(&self, w: &mut WireWriter) {
+        w.write_point::<G>(self.u);
+        w.write_point::<G>(self.y_pt);
+        w.write_scalar::<G>(self.s_asp);
+        w.write_bool(self.prove_y_dlog);
+        w.write_point::<G>(self.p_cx0);
+        w.write_point::<G>(self.p_x1);
+        w.write_point::<G>(self.p_x2);
+        w.write_point::<G>(self.e1_tilde);
+        w.write_point::<G>(self.e2_tilde);
+        w.write_scalar::<G>(self.chal);
+        w.write_scalar::<G>(self.s_b);
+        w.write_scalar::<G>(self.s_bx0);
+        w.write_scalar::<G>(self.s_bx1);
+        w.write_scalar::<G>(self.s_bx2);
+        w.write_scalar::<G>(self.s_bx0_blind);
+        w.write_scalar::<G>(self.s_x3);
+        w.write_scalar::<G>(self.s_r_iss);
+        w.write_scalar::<G>(self.s_y);
+    }
+
+    fn decode_body(r: &mut WireReader<'_>) -> Result<Self, &'static str> {
+        let u = r.read_point_nonzero::<G>()?;
+        let y_pt = r.read_point_nonzero::<G>()?;
+        let s_asp = r.read_scalar::<G>()?;
+        if s_asp.is_zero() {
+            return Err("HaBlindIssueResponse s_asp cannot be zero");
+        }
+        let prove_y_dlog = r.read_bool()?;
+        let p_cx0 = r.read_point_nonzero::<G>()?;
+        let p_x1 = r.read_point_nonzero::<G>()?;
+        let p_x2 = r.read_point_nonzero::<G>()?;
+        let e1_tilde = r.read_point_nonzero::<G>()?;
+        let e2_tilde = r.read_point_nonzero::<G>()?;
+        let chal = r.read_scalar::<G>()?;
+        let s_b = r.read_scalar::<G>()?;
+        let s_bx0 = r.read_scalar::<G>()?;
+        let s_bx1 = r.read_scalar::<G>()?;
+        let s_bx2 = r.read_scalar::<G>()?;
+        let s_bx0_blind = r.read_scalar::<G>()?;
+        let s_x3 = r.read_scalar::<G>()?;
+        let s_r_iss = r.read_scalar::<G>()?;
+        let s_y = r.read_scalar::<G>()?;
+        if !prove_y_dlog && !s_y.is_zero() {
+            return Err("HaBlindIssueResponse with prove_y_dlog=false must have s_y == 0");
+        }
+        Ok(Self {
+            u,
+            y_pt,
+            s_asp,
+            prove_y_dlog,
+            p_cx0,
+            p_x1,
+            p_x2,
+            e1_tilde,
+            e2_tilde,
+            chal,
+            s_b,
+            s_bx0,
+            s_bx1,
+            s_bx2,
+            s_bx0_blind,
+            s_x3,
+            s_r_iss,
+            s_y,
+        })
+    }
+}
+
+impl<G: PrimeGroup> CanonicalWire for HaShowDirect<G> {
+    fn encode_body(&self, w: &mut WireWriter) {
+        w.write_u64(self.m1_sats);
+        w.write_point::<G>(self.u_p);
+        w.write_point::<G>(self.c_m2);
+        w.write_point::<G>(self.nullifier);
+        w.write_point::<G>(self.c_v);
+        w.write_point::<G>(self.t_pt);
+        w.write_scalar::<G>(self.chal);
+        w.write_scalar::<G>(self.s_m2);
+        w.write_scalar::<G>(self.s_z2);
+        w.write_scalar::<G>(self.s_delta);
+        w.write_scalar::<G>(self.s_rv);
+    }
+
+    fn decode_body(r: &mut WireReader<'_>) -> Result<Self, &'static str> {
+        let m1_sats = r.read_u64()?;
+        if m1_sats == 0 || m1_sats >= VALUE_BOUND {
+            return Err("HaShowDirect m1_sats out of range");
+        }
+        Ok(Self {
+            m1_sats,
+            u_p: r.read_point_nonzero::<G>()?,
+            c_m2: r.read_point_nonzero::<G>()?,
+            nullifier: r.read_point_nonzero::<G>()?,
+            c_v: r.read_point_nonzero::<G>()?,
+            t_pt: r.read_point_nonzero::<G>()?,
+            chal: r.read_scalar::<G>()?,
+            s_m2: r.read_scalar::<G>()?,
+            s_z2: r.read_scalar::<G>()?,
+            s_delta: r.read_scalar::<G>()?,
+            s_rv: r.read_scalar::<G>()?,
+        })
+    }
+}
+
+impl<G: PrimeGroup> CanonicalWire for HaShowHidden<G> {
+    fn encode_body(&self, w: &mut WireWriter) {
+        w.write_point::<G>(self.u_p);
+        w.write_point::<G>(self.c_m1);
+        w.write_point::<G>(self.c_m2);
+        w.write_point::<G>(self.nullifier);
+        w.write_point::<G>(self.c_v);
+        w.write_point::<G>(self.ped_val);
+        w.write_point::<G>(self.t_pt);
+        w.write_scalar::<G>(self.chal);
+        w.write_scalar::<G>(self.s_m1);
+        w.write_scalar::<G>(self.s_m2);
+        w.write_scalar::<G>(self.s_z1);
+        w.write_scalar::<G>(self.s_z2);
+        w.write_scalar::<G>(self.s_delta);
+        w.write_scalar::<G>(self.s_rv);
+        w.write_scalar::<G>(self.s_rho);
+    }
+
+    fn decode_body(r: &mut WireReader<'_>) -> Result<Self, &'static str> {
+        Ok(Self {
+            u_p: r.read_point_nonzero::<G>()?,
+            c_m1: r.read_point_nonzero::<G>()?,
+            c_m2: r.read_point_nonzero::<G>()?,
+            nullifier: r.read_point_nonzero::<G>()?,
+            c_v: r.read_point_nonzero::<G>()?,
+            ped_val: r.read_point_nonzero::<G>()?,
+            t_pt: r.read_point_nonzero::<G>()?,
+            chal: r.read_scalar::<G>()?,
+            s_m1: r.read_scalar::<G>()?,
+            s_m2: r.read_scalar::<G>()?,
+            s_z1: r.read_scalar::<G>()?,
+            s_z2: r.read_scalar::<G>()?,
+            s_delta: r.read_scalar::<G>()?,
+            s_rv: r.read_scalar::<G>()?,
+            s_rho: r.read_scalar::<G>()?,
+        })
+    }
+}
+
+impl<G: PrimeGroup> CanonicalWire for OafeReissueRequest<G> {
+    fn encode_body(&self, w: &mut WireWriter) {
+        w.write_fixed(&self.asp_nonce);
+        w.write_vec_len(self.inputs.len());
+        for inp in &self.inputs {
+            inp.encode_body(w);
+        }
+        w.write_vec_len(self.out_commitments.len());
+        for &c in &self.out_commitments {
+            w.write_point::<G>(c);
+        }
+        w.write_vec_len(self.out_requests.len());
+        for req in &self.out_requests {
+            req.encode_body(w);
+        }
+        w.write_vec_len(self.out_bind_chals.len());
+        for &sc in &self.out_bind_chals {
+            w.write_scalar::<G>(sc);
+        }
+        w.write_vec_len(self.out_bind_resps.len());
+        for &sc in &self.out_bind_resps {
+            w.write_scalar::<G>(sc);
+        }
+        self.range_proof.encode_body(w);
+        w.write_scalar::<G>(self.bal_chal);
+        w.write_scalar::<G>(self.bal_resp);
+    }
+
+    fn decode_body(r: &mut WireReader<'_>) -> Result<Self, &'static str> {
+        let asp_nonce = r.read_fixed::<32>()?;
+        let n_in = r.read_vec_len_max(MAX_OAFE_REISSUE_INPUTS)?;
+        if n_in == 0 {
+            return Err("OafeReissueRequest must have at least 1 input");
+        }
+        let mut inputs = Vec::with_capacity(n_in);
+        for _ in 0..n_in {
+            inputs.push(HaShowHidden::<G>::decode_body(r)?);
+        }
+        let n_out = r.read_vec_len_max(MAX_OAFE_REISSUE_OUTPUTS)?;
+        if n_out == 0 {
+            return Err("OafeReissueRequest must have at least 1 output");
+        }
+        let mut out_commitments = Vec::with_capacity(n_out);
+        for _ in 0..n_out {
+            out_commitments.push(r.read_point_nonzero::<G>()?);
+        }
+        let n_req = r.read_vec_len_max(MAX_OAFE_REISSUE_OUTPUTS)?;
+        if n_req != n_out {
+            return Err("OafeReissueRequest out_requests length mismatch");
+        }
+        let mut out_requests = Vec::with_capacity(n_req);
+        for _ in 0..n_req {
+            let req = HaBlindIssueRequest::<G>::decode_body(r)?;
+            if req.revealed_m1.is_some() {
+                return Err("OafeReissueRequest output request must not reveal m1");
+            }
+            out_requests.push(req);
+        }
+        let n_bc = r.read_vec_len_max(MAX_OAFE_REISSUE_OUTPUTS)?;
+        if n_bc != n_out {
+            return Err("OafeReissueRequest out_bind_chals length mismatch");
+        }
+        let mut out_bind_chals = Vec::with_capacity(n_bc);
+        for _ in 0..n_bc {
+            out_bind_chals.push(r.read_scalar::<G>()?);
+        }
+        let n_br = r.read_vec_len_max(MAX_OAFE_REISSUE_OUTPUTS)?;
+        if n_br != n_out {
+            return Err("OafeReissueRequest out_bind_resps length mismatch");
+        }
+        let mut out_bind_resps = Vec::with_capacity(n_br);
+        for _ in 0..n_br {
+            out_bind_resps.push(r.read_scalar::<G>()?);
+        }
+        let range_proof = AggregatedBulletproof51::<G>::decode_body(r)?;
+        let expected_m = n_out.next_power_of_two();
+        if range_proof.m != expected_m {
+            return Err("OafeReissueRequest range_proof multiplicity mismatch");
+        }
+        let bal_chal = r.read_scalar::<G>()?;
+        let bal_resp = r.read_scalar::<G>()?;
+        Ok(Self {
+            asp_nonce,
+            inputs,
+            out_commitments,
+            out_requests,
+            out_bind_chals,
+            out_bind_resps,
+            range_proof,
+            bal_chal,
+            bal_resp,
+        })
+    }
+}
+
+impl CanonicalWire for HarkAdaptorLeafPolicy {
+    fn encode_body(&self, w: &mut WireWriter) {
+        w.write_secp_point(self.user_pk);
+        w.write_secp_point(self.asp_pk);
+        w.write_u32(self.expiry_new);
+        w.write_u64(self.amount_sat);
+        w.write_secp_point(self.adaptor_pt);
+    }
+
+    fn decode_body(r: &mut WireReader<'_>) -> Result<Self, &'static str> {
+        let user_pk = r.read_secp_point_nonzero()?;
+        let asp_pk = r.read_secp_point_nonzero()?;
+        let expiry_new = r.read_u32()?;
+        let amount_sat = r.read_u64()?;
+        let adaptor_pt = r.read_secp_point_nonzero()?;
+        HarkAdaptorLeafPolicy::new(user_pk, asp_pk, expiry_new, amount_sat, adaptor_pt)
+    }
+}
+
+impl CanonicalWire for OldVtxo {
+    fn encode_body(&self, w: &mut WireWriter) {
+        write_outpoint(w, &self.outpoint);
+        w.write_u64(self.amount_sat);
+        w.write_secp_point(self.user_pk);
+        w.write_secp_point(self.asp_pk);
+        w.write_u32(self.expiry_old);
+        w.write_u16(self.exit_delta);
+    }
+
+    fn decode_body(r: &mut WireReader<'_>) -> Result<Self, &'static str> {
+        let outpoint = read_outpoint(r)?;
+        let amount_sat = r.read_u64()?;
+        let user_pk = r.read_secp_point_nonzero()?;
+        let asp_pk = r.read_secp_point_nonzero()?;
+        let expiry_old = r.read_u32()?;
+        let exit_delta = r.read_u16()?;
+        OldVtxo::new(outpoint, amount_sat, user_pk, asp_pk, expiry_old, exit_delta)
+    }
+}
+
+impl CanonicalWire for ForfeitWalEntry {
+    fn encode_body(&self, w: &mut WireWriter) {
+        w.write_fixed(&self.batch_id);
+        write_outpoint(w, &self.outpoint);
+        w.write_secp_point(self.y_pt);
+        self.pre_sig.encode_body(w);
+    }
+
+    fn decode_body(r: &mut WireReader<'_>) -> Result<Self, &'static str> {
+        let batch_id = r.read_fixed::<32>()?;
+        let outpoint = read_outpoint(r)?;
+        let y_pt = r.read_secp_point_nonzero()?;
+        let pre_sig = AdaptorPreSig::decode_body(r)?;
+        Ok(Self {
+            batch_id,
+            outpoint,
+            y_pt,
+            pre_sig,
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1379,7 +1754,7 @@ mod tests {
             &mut rng,
             &gens,
             &pp,
-            &[cred.clone()],
+            std::slice::from_ref(&cred),
             &[(40_000, chg_serial1)],
             59_000,
             1_000,
@@ -1405,7 +1780,7 @@ mod tests {
             &mut rng,
             &gens,
             &pp,
-            &[cred.clone()],
+            std::slice::from_ref(&cred),
             &[(40_000, chg_serial2)],
             59_000,
             1_000,
@@ -1841,5 +2216,134 @@ mod tests {
         // 8. Oversized payload > MAX_WIRE_BYTES rejected cleanly
         let too_big = vec![0u8; MAX_WIRE_BYTES + 1];
         assert!(WireReader::new(&too_big).is_err());
+    }
+
+    fn roundtrip_oafe_group<G: PrimeGroup>(seed: u64) {
+        use crate::oafe::{
+            ha_build_reissue_request, ha_build_show_direct, ha_create_blind_issue_request,
+            ha_issuer_blind_issue, ha_user_verify_and_unblind, HaIssuerSecretKey,
+        };
+        let mut rng = StdRng::seed_from_u64(seed);
+        let ctx = b"oafe-wire-rt";
+        let gens = KvacGens::<G>::standard();
+        let sk = HaIssuerSecretKey::<G>::random(&mut rng);
+        let pp = sk.public_params(&gens);
+        assert_eq!(
+            HaIssuerPublicParams::<G>::from_wire_bytes(&pp.to_wire_bytes()).unwrap(),
+            pp
+        );
+
+        let y = G::Scalar::random(&mut rng);
+        let y_pt = G::Point::GENERATOR.smul(y);
+        let (req, st, _) =
+            ha_create_blind_issue_request::<G, _>(&mut rng, 40_000, true, ctx).unwrap();
+        assert_eq!(
+            HaBlindIssueRequest::<G>::from_wire_bytes(&req.to_wire_bytes()).unwrap(),
+            req
+        );
+
+        let resp = ha_issuer_blind_issue(&mut rng, &sk, &req, y_pt, Some(y), ctx).unwrap();
+        assert_eq!(
+            HaBlindIssueResponse::<G>::from_wire_bytes(&resp.to_wire_bytes()).unwrap(),
+            resp
+        );
+
+        let cred = ha_user_verify_and_unblind(
+            &pp,
+            &req,
+            &resp,
+            &st,
+            40_000,
+            true,
+            Some(y_pt),
+            G::Scalar::ONE,
+            G::Scalar::ZERO,
+            Some([0xAB; 32]),
+            ctx,
+        )
+        .unwrap();
+        let (show, _, _) = ha_build_show_direct(&mut rng, &pp, &cred, ctx).unwrap();
+        assert_eq!(
+            HaShowDirect::<G>::from_wire_bytes(&show.to_wire_bytes()).unwrap(),
+            show
+        );
+
+        let (re_req, _) =
+            ha_build_reissue_request(&mut rng, &pp, [0x42; 32], &[&cred], &[20_000, 20_000], ctx)
+                .unwrap();
+        assert_eq!(
+            HaShowHidden::<G>::from_wire_bytes(&re_req.inputs[0].to_wire_bytes()).unwrap(),
+            re_req.inputs[0]
+        );
+        let re_bytes = re_req.to_wire_bytes();
+        assert_eq!(
+            OafeReissueRequest::<G>::from_wire_bytes(&re_bytes).unwrap(),
+            re_req
+        );
+        // Truncated & trailing bytes rejected
+        assert!(OafeReissueRequest::<G>::from_wire_bytes(&re_bytes[..re_bytes.len() - 1]).is_err());
+        let mut with_trail = re_bytes.clone();
+        with_trail.push(0x01);
+        assert!(OafeReissueRequest::<G>::from_wire_bytes(&with_trail).is_err());
+    }
+
+    #[test]
+    fn oafe_wire_roundtrip_and_malformed_rejections() {
+        use crate::oafe::{ha_create_blind_issue_request, ha_issuer_blind_issue, HaIssuerSecretKey};
+        roundtrip_oafe_group::<Secp256k1Group>(0x0AFE_1111);
+        #[cfg(feature = "p521")]
+        roundtrip_oafe_group::<P521Group>(0x0AFE_2222);
+
+        let mut rng = StdRng::seed_from_u64(0x0AFE_3333);
+        let u_pk = Point::GENERATOR.smul(Scalar::random(&mut rng));
+        let a_pk = Point::GENERATOR.smul(Scalar::random(&mut rng));
+        let t_pt = Point::GENERATOR.smul(Scalar::random(&mut rng));
+        let leaf = HarkAdaptorLeafPolicy::new(u_pk, a_pk, 2000, 10_000, t_pt).unwrap();
+        assert_eq!(
+            HarkAdaptorLeafPolicy::from_wire_bytes(&leaf.to_wire_bytes()).unwrap(),
+            leaf
+        );
+        let old = OldVtxo::new(
+            OutPoint {
+                txid: Txid::from_byte_array([0x12; 32]),
+                vout: 1,
+            },
+            10_000,
+            u_pk,
+            a_pk,
+            1000,
+            12,
+        )
+        .unwrap();
+        assert_eq!(OldVtxo::from_wire_bytes(&old.to_wire_bytes()).unwrap(), old);
+        let ps_sk = Scalar::random(&mut rng);
+        let ps = adaptor_pre_sign(&mut rng, ps_sk, t_pt, &[0x55; 32]).unwrap();
+        let wal = ForfeitWalEntry {
+            batch_id: [0x77; 32],
+            outpoint: old.outpoint,
+            y_pt: t_pt,
+            pre_sig: ps,
+        };
+        assert_eq!(
+            ForfeitWalEntry::from_wire_bytes(&wal.to_wire_bytes()).unwrap(),
+            wal
+        );
+
+        // Reject `!prove_y_dlog && s_y != 0` in HaBlindIssueResponse
+        let sk = HaIssuerSecretKey::<Secp256k1Group>::random(&mut rng);
+        let (req, _, _) =
+            ha_create_blind_issue_request::<Secp256k1Group, _>(&mut rng, 10_000, false, b"c")
+                .unwrap();
+        let mut resp =
+            ha_issuer_blind_issue(&mut rng, &sk, &req, t_pt, None, b"c").unwrap();
+        resp.s_y = Scalar::ONE;
+        assert!(HaBlindIssueResponse::<Secp256k1Group>::from_wire_bytes(&resp.to_wire_bytes()).is_err());
+
+        // Reject `revealed_m1.is_some() && !resp_m1.is_zero()`
+        let (mut bad_req, _, _) =
+            ha_create_blind_issue_request::<Secp256k1Group, _>(&mut rng, 10_000, true, b"c")
+                .unwrap();
+        bad_req.resp_m1 = Scalar::ONE;
+        assert!(HaBlindIssueRequest::<Secp256k1Group>::from_wire_bytes(&bad_req.to_wire_bytes()).is_err());
     }
 }

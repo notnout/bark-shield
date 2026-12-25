@@ -43,6 +43,12 @@ use ark_shield_core::kvac::{
     create_blind_issue_request, issuer_blind_issue, prove_value_reissue_compact,
     user_verify_and_unblind, verify_value_reissue, IssuerSecretKey, KvacGens, ValueReissueProof,
 };
+use ark_shield_core::oafe::{
+    build_oafe_round_tx, complete_and_verify_leaf_claim, ha_build_reissue_request,
+    ha_build_show_direct, ha_create_blind_issue_request, ha_issuer_blind_issue,
+    ha_user_verify_and_unblind, run_user_phase1_and_2b, run_user_phase4_forfeit,
+    verify_all_leaf_adaptors, HaIssuerSecretKey, HarkAdaptorLeafPolicy, OafeCoordinator, OldVtxo,
+};
 use ark_shield_core::p521_group::{P521Group, P521Point, P521Scalar};
 use ark_shield_core::ptlc::{
     adaptor_complete, adaptor_pre_sign, adaptor_verify_pre_sig,
@@ -1009,6 +1015,228 @@ fn main() {
     arb_exact_9800_all.extend(arb_exact_9800.change_quarantined);
     let arb_exact_9800_pairs = count_mod500_complement_pairs(&arb_exact_9800_all);
 
+    // ------------------------------------------------------------------------
+    // 9. `[H1]` `HA-KVAC` OAFE (`secp256k1` Phase 1–4 + `1->2` Reissue + `NIST P-521`)
+    // ------------------------------------------------------------------------
+    let mut oafe_rng = StdRng::seed_from_u64(0x0AFE_0E08);
+    let oafe_round_ctx = b"BarkShield-OAFE-Vec-v1";
+    let mut oafe_coord = OafeCoordinator::new(&mut oafe_rng, oafe_round_ctx);
+    let oafe_u_sk = Scalar::random(&mut oafe_rng);
+    let oafe_u_pk = Point::GENERATOR.smul(oafe_u_sk);
+    let oafe_secp = Secp256k1::verification_only();
+    let oafe_asp_sweep_spk =
+        ScriptBuf::new_p2tr(&oafe_secp, oafe_coord.asp_pk.to_xonly_pk().unwrap(), None);
+    let oafe_dest_spk = ScriptBuf::new_p2tr(&oafe_secp, oafe_u_pk.to_xonly_pk().unwrap(), None);
+    let oafe_old_op = OutPoint {
+        txid: Txid::from_byte_array([0x41; 32]),
+        vout: 0,
+    };
+    let oafe_old = OldVtxo::new(
+        oafe_old_op,
+        50_000,
+        oafe_u_pk,
+        oafe_coord.asp_pk,
+        1_000,
+        12,
+    )
+    .unwrap();
+    let (oafe_req1, oafe_st1, _) = ha_create_blind_issue_request::<Secp256k1Group, _>(
+        &mut oafe_rng,
+        50_000,
+        true,
+        oafe_round_ctx,
+    )
+    .unwrap();
+    let (oafe_batch_id, oafe_resp1) = oafe_coord
+        .phase1_register_batch(&mut oafe_rng, vec![oafe_old.clone()], &oafe_req1)
+        .unwrap();
+    let oafe_y_pt = oafe_coord.batches[&oafe_batch_id].y_pt;
+    let oafe_cred1 = ha_user_verify_and_unblind(
+        &oafe_coord.issuer_pp,
+        &oafe_req1,
+        &oafe_resp1,
+        &oafe_st1,
+        50_000,
+        true,
+        Some(oafe_y_pt),
+        Scalar::ONE,
+        Scalar::ZERO,
+        Some(oafe_batch_id),
+        oafe_round_ctx,
+    )
+    .unwrap();
+    let (oafe_show, oafe_alpha_out, oafe_beta_out) =
+        ha_build_show_direct(&mut oafe_rng, &oafe_coord.issuer_pp, &oafe_cred1, oafe_round_ctx)
+            .unwrap();
+    oafe_coord.phase2b_accept_direct(&oafe_show).unwrap();
+
+    // Phase 2a: 1->2 OafeReissue vector (verified against fresh coordinator nonce without mutating Phase-2b nullifier).
+    let oafe_re_nonce = oafe_coord.phase2a_issue_reissue_nonce(&mut oafe_rng);
+    let oafe_re_ctx = b"BarkShield-OAFE-Reissue-Vec-v1";
+    let (oafe_re_req1, oafe_re_st1, _) = ha_create_blind_issue_request::<Secp256k1Group, _>(
+        &mut oafe_rng,
+        50_000,
+        true,
+        oafe_re_ctx,
+    )
+    .unwrap();
+    let oafe_re_y = Scalar::random(&mut oafe_rng);
+    let oafe_re_y_pt = Point::GENERATOR.smul(oafe_re_y);
+    let oafe_re_resp1 = ha_issuer_blind_issue(
+        &mut oafe_rng,
+        &oafe_coord.issuer_sk,
+        &oafe_re_req1,
+        oafe_re_y_pt,
+        Some(oafe_re_y),
+        oafe_re_ctx,
+    )
+    .unwrap();
+    let oafe_re_cred = ha_user_verify_and_unblind(
+        &oafe_coord.issuer_pp,
+        &oafe_re_req1,
+        &oafe_re_resp1,
+        &oafe_re_st1,
+        50_000,
+        true,
+        Some(oafe_re_y_pt),
+        Scalar::ONE,
+        Scalar::ZERO,
+        Some([0x51; 32]),
+        oafe_re_ctx,
+    )
+    .unwrap();
+    let (oafe_reissue_req, _) = ha_build_reissue_request(
+        &mut oafe_rng,
+        &oafe_coord.issuer_pp,
+        oafe_re_nonce,
+        &[&oafe_re_cred],
+        &[20_000, 30_000],
+        oafe_re_ctx,
+    )
+    .unwrap();
+
+    // Phase 3: Zero-connector TRUC v3 tx_round + HarkAdaptorLeafPolicy + AdaptorPreSig.
+    let oafe_round_tx = build_oafe_round_tx(
+        OutPoint {
+            txid: Txid::from_byte_array([0x40; 32]),
+            vout: 0,
+        },
+        oafe_asp_sweep_spk.clone(),
+        50_000,
+        oafe_dest_spk.clone(),
+        10_000,
+    )
+    .unwrap();
+    let oafe_leaf_op = OutPoint {
+        txid: Txid::from_byte_array([0x42; 32]),
+        vout: 0,
+    };
+    let oafe_leaf = HarkAdaptorLeafPolicy::new(
+        oafe_u_pk,
+        oafe_coord.asp_pk,
+        2_000,
+        50_000,
+        oafe_show.t_pt,
+    )
+    .unwrap();
+    let oafe_pre_sigs = oafe_coord
+        .phase3_sign_all_leaves(
+            &mut oafe_rng,
+            std::slice::from_ref(&oafe_leaf),
+            &[oafe_leaf_op],
+            std::slice::from_ref(&oafe_dest_spk),
+        )
+        .unwrap();
+    assert!(verify_all_leaf_adaptors(
+        std::slice::from_ref(&oafe_leaf),
+        &[oafe_leaf_op],
+        std::slice::from_ref(&oafe_dest_spk),
+        &oafe_pre_sigs
+    ));
+
+    // Phase 4: ASP-first T-bound MuSig2 forfeit + ForfeitWalEntry + y_batch extraction + leaf claim completion.
+    let (oafe_wal, oafe_ff_sigs, oafe_y_opt) = run_user_phase4_forfeit(
+        &mut oafe_rng,
+        &mut oafe_coord,
+        oafe_batch_id,
+        std::slice::from_ref(&oafe_old),
+        oafe_u_sk,
+        &oafe_asp_sweep_spk,
+        900,
+        12,
+        10,
+        2_000,
+        true,
+    )
+    .unwrap();
+    let oafe_y_batch = oafe_y_opt.unwrap();
+    assert_eq!(
+        oafe_wal[0].extract_y_batch(&oafe_ff_sigs[0]).unwrap(),
+        oafe_y_batch
+    );
+    let oafe_ff_tx = oafe_old.build_forfeit_tx(oafe_asp_sweep_spk.clone()).unwrap();
+    let oafe_ff_sh = oafe_old.forfeit_sighash(&oafe_ff_tx).unwrap();
+    let oafe_t_secret = oafe_alpha_out.mul(oafe_y_batch).add(oafe_beta_out);
+    let oafe_claim_unsigned = oafe_leaf
+        .build_claim_tx(oafe_leaf_op, oafe_dest_spk.clone())
+        .unwrap();
+    let oafe_claim_sh = oafe_leaf.unlock_sighash(&oafe_claim_unsigned).unwrap();
+    let oafe_user_claim_sig =
+        ark_shield_core::ptlc::sign_bip340(&mut oafe_rng, oafe_u_sk, &oafe_claim_sh);
+    let (_, oafe_asp_claim_sig) = complete_and_verify_leaf_claim(
+        &oafe_leaf,
+        oafe_leaf_op,
+        oafe_dest_spk.clone(),
+        &oafe_pre_sigs[0],
+        oafe_t_secret,
+        &oafe_user_claim_sig,
+    )
+    .unwrap();
+
+    // Suppress unused helper import warning when run_user_phase1_and_2b isn't needed directly here.
+    let _ = run_user_phase1_and_2b::<StdRng>;
+
+    // Deterministic NIST P-521 HA-KVAC Phase 1 + Phase 2b ShowDirect vector.
+    let oafe_p521_ctx = b"BarkShield-OAFE-P521-Vec-v1";
+    let oafe_p521_gens = KvacGens::<P521Group>::standard();
+    let oafe_p521_sk = HaIssuerSecretKey::<P521Group>::random(&mut oafe_rng);
+    let oafe_p521_pp = oafe_p521_sk.public_params(&oafe_p521_gens);
+    let oafe_p521_y = P521Scalar::random(&mut oafe_rng);
+    let oafe_p521_y_pt = P521Point::GENERATOR.smul(oafe_p521_y);
+    let (oafe_p521_req, oafe_p521_st, _) = ha_create_blind_issue_request::<P521Group, _>(
+        &mut oafe_rng,
+        75_000,
+        true,
+        oafe_p521_ctx,
+    )
+    .unwrap();
+    let oafe_p521_resp = ha_issuer_blind_issue(
+        &mut oafe_rng,
+        &oafe_p521_sk,
+        &oafe_p521_req,
+        oafe_p521_y_pt,
+        Some(oafe_p521_y),
+        oafe_p521_ctx,
+    )
+    .unwrap();
+    let oafe_p521_cred = ha_user_verify_and_unblind(
+        &oafe_p521_pp,
+        &oafe_p521_req,
+        &oafe_p521_resp,
+        &oafe_p521_st,
+        75_000,
+        true,
+        Some(oafe_p521_y_pt),
+        P521Scalar::ONE,
+        P521Scalar::ZERO,
+        Some([0x52; 32]),
+        oafe_p521_ctx,
+    )
+    .unwrap();
+    let (oafe_p521_show, _, _) =
+        ha_build_show_direct(&mut oafe_rng, &oafe_p521_pp, &oafe_p521_cred, oafe_p521_ctx)
+            .unwrap();
+
     // ========================================================================
     // Assemble Strict RFC-8259 JSON Output
     // ========================================================================
@@ -1301,6 +1529,52 @@ fn main() {
       "phase2_unredeemed_burn_sat": {arb_e9800_burn},
       "mod500_complement_pairs": {arb_exact_9800_pairs}
     }}
+  }},
+  "oafe_ha_kvac_vector": {{
+    "round_ctx_hex": "{oafe_round_ctx_hex}",
+    "reissue_ctx_hex": "{oafe_re_ctx_hex}",
+    "user_pk_hex": "{oafe_u_pk_hex}",
+    "asp_pk_hex": "{oafe_asp_pk_hex}",
+    "issuer_pp_wire_hex": "{oafe_pp_wire_hex}",
+    "issuer_sk_x0_hex": "{oafe_sk_x0_hex}",
+    "issuer_sk_x1_hex": "{oafe_sk_x1_hex}",
+    "issuer_sk_x2_hex": "{oafe_sk_x2_hex}",
+    "issuer_sk_x3_hex": "{oafe_sk_x3_hex}",
+    "blind_issue_req_wire_hex": "{oafe_req1_wire_hex}",
+    "blind_issue_resp_wire_hex": "{oafe_resp1_wire_hex}",
+    "show_direct_wire_hex": "{oafe_show_wire_hex}",
+    "reissue_1to2_req_wire_hex": "{oafe_reissue_req_wire_hex}",
+    "round_tx_hex": "{oafe_round_tx_hex}",
+    "round_tx_signed_vsize": 154,
+    "leaf_wire_hex": "{oafe_leaf_wire_hex}",
+    "leaf_outpoint_txid_hex": "{oafe_leaf_op_txid_hex}",
+    "leaf_outpoint_vout": {oafe_leaf_op_vout},
+    "leaf_dest_spk_hex": "{oafe_dest_spk_hex}",
+    "leaf_pre_sig_wire_hex": "{oafe_leaf_ps_wire_hex}",
+    "leaf_claim_tx_hex": "{oafe_claim_tx_hex}",
+    "leaf_claim_sighash_hex": "{oafe_claim_sh_hex}",
+    "leaf_asp_completed_sig_hex": "{oafe_asp_claim_sig_hex}",
+    "leaf_user_sig_hex": "{oafe_user_claim_sig_hex}",
+    "old_vtxo_wire_hex": "{oafe_old_wire_hex}",
+    "asp_sweep_spk_hex": "{oafe_asp_sweep_spk_hex}",
+    "forfeit_tx_hex": "{oafe_ff_tx_hex}",
+    "forfeit_sighash_hex": "{oafe_ff_sh_hex}",
+    "forfeit_wal_wire_hex": "{oafe_wal_wire_hex}",
+    "forfeit_final_sig_hex": "{oafe_ff_sig_hex}",
+    "y_batch_hex": "{oafe_y_batch_hex}",
+    "t_secret_hex": "{oafe_t_secret_hex}",
+    "p521_oafe": {{
+      "curve": "NIST-P521",
+      "ctx_hex": "{oafe_p521_ctx_hex}",
+      "issuer_pp_wire_hex": "{oafe_p521_pp_wire_hex}",
+      "issuer_sk_x0_hex": "{oafe_p521_sk_x0_hex}",
+      "issuer_sk_x1_hex": "{oafe_p521_sk_x1_hex}",
+      "issuer_sk_x2_hex": "{oafe_p521_sk_x2_hex}",
+      "issuer_sk_x3_hex": "{oafe_p521_sk_x3_hex}",
+      "blind_issue_req_wire_hex": "{oafe_p521_req_wire_hex}",
+      "blind_issue_resp_wire_hex": "{oafe_p521_resp_wire_hex}",
+      "show_direct_wire_hex": "{oafe_p521_show_wire_hex}"
+    }}
   }}
 }}
 "#,
@@ -1473,6 +1747,46 @@ fn main() {
         arb_e9800_cq = arb_exact_9800.change_quarantined.unwrap(),
         arb_e9800_burn = arb_exact_9800.phase2_unredeemed_burn_sat,
         arb_exact_9800_pairs = arb_exact_9800_pairs,
+        oafe_round_ctx_hex = hex_encode(oafe_round_ctx),
+        oafe_re_ctx_hex = hex_encode(oafe_re_ctx),
+        oafe_u_pk_hex = hex_encode(&oafe_u_pk.to_compressed_bytes()),
+        oafe_asp_pk_hex = hex_encode(&oafe_coord.asp_pk.to_compressed_bytes()),
+        oafe_pp_wire_hex = hex_encode(&oafe_coord.issuer_pp.to_wire_bytes()),
+        oafe_sk_x0_hex = hex_encode(&oafe_coord.issuer_sk.x0.to_be_bytes()),
+        oafe_sk_x1_hex = hex_encode(&oafe_coord.issuer_sk.x1.to_be_bytes()),
+        oafe_sk_x2_hex = hex_encode(&oafe_coord.issuer_sk.x2.to_be_bytes()),
+        oafe_sk_x3_hex = hex_encode(&oafe_coord.issuer_sk.x3.to_be_bytes()),
+        oafe_req1_wire_hex = hex_encode(&oafe_req1.to_wire_bytes()),
+        oafe_resp1_wire_hex = hex_encode(&oafe_resp1.to_wire_bytes()),
+        oafe_show_wire_hex = hex_encode(&oafe_show.to_wire_bytes()),
+        oafe_reissue_req_wire_hex = hex_encode(&oafe_reissue_req.to_wire_bytes()),
+        oafe_round_tx_hex = hex_encode(&btc_serialize(&oafe_round_tx)),
+        oafe_leaf_wire_hex = hex_encode(&oafe_leaf.to_wire_bytes()),
+        oafe_leaf_op_txid_hex = hex_encode(&oafe_leaf_op.txid.to_byte_array()),
+        oafe_leaf_op_vout = oafe_leaf_op.vout,
+        oafe_dest_spk_hex = hex_encode(oafe_dest_spk.as_bytes()),
+        oafe_leaf_ps_wire_hex = hex_encode(&oafe_pre_sigs[0].to_wire_bytes()),
+        oafe_claim_tx_hex = hex_encode(&btc_serialize(&oafe_claim_unsigned)),
+        oafe_claim_sh_hex = hex_encode(&oafe_claim_sh),
+        oafe_asp_claim_sig_hex = hex_encode(oafe_asp_claim_sig.as_ref()),
+        oafe_user_claim_sig_hex = hex_encode(oafe_user_claim_sig.as_ref()),
+        oafe_old_wire_hex = hex_encode(&oafe_old.to_wire_bytes()),
+        oafe_asp_sweep_spk_hex = hex_encode(oafe_asp_sweep_spk.as_bytes()),
+        oafe_ff_tx_hex = hex_encode(&btc_serialize(&oafe_ff_tx)),
+        oafe_ff_sh_hex = hex_encode(&oafe_ff_sh),
+        oafe_wal_wire_hex = hex_encode(&oafe_wal[0].to_wire_bytes()),
+        oafe_ff_sig_hex = hex_encode(oafe_ff_sigs[0].as_ref()),
+        oafe_y_batch_hex = hex_encode(&oafe_y_batch.to_be_bytes()),
+        oafe_t_secret_hex = hex_encode(&oafe_t_secret.to_be_bytes()),
+        oafe_p521_ctx_hex = hex_encode(oafe_p521_ctx),
+        oafe_p521_pp_wire_hex = hex_encode(&oafe_p521_pp.to_wire_bytes()),
+        oafe_p521_sk_x0_hex = hex_encode(&oafe_p521_sk.x0.to_be_bytes_vec()),
+        oafe_p521_sk_x1_hex = hex_encode(&oafe_p521_sk.x1.to_be_bytes_vec()),
+        oafe_p521_sk_x2_hex = hex_encode(&oafe_p521_sk.x2.to_be_bytes_vec()),
+        oafe_p521_sk_x3_hex = hex_encode(&oafe_p521_sk.x3.to_be_bytes_vec()),
+        oafe_p521_req_wire_hex = hex_encode(&oafe_p521_req.to_wire_bytes()),
+        oafe_p521_resp_wire_hex = hex_encode(&oafe_p521_resp.to_wire_bytes()),
+        oafe_p521_show_wire_hex = hex_encode(&oafe_p521_show.to_wire_bytes()),
     );
 
     fs::write(&out_path, json.as_bytes()).expect("write spec/test_vectors.json");

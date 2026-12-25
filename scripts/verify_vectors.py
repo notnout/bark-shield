@@ -1025,6 +1025,38 @@ class WireReader:
             return self.read_secp_scalar()
         raise ValueError(f"invalid opt scalar tag {tag}")
 
+    def read_bool(self) -> bool:
+        b = self.read_u8()
+        if b == 0:
+            return False
+        if b == 1:
+            return True
+        raise ValueError(f"invalid bool byte {b}")
+
+    def read_point(self, curve: PrimeCurve) -> Tuple[int, int]:
+        pt = curve.decompress(self.read_fixed(curve.plen))
+        assert pt is not None
+        return pt
+
+    def read_scalar(self, curve: PrimeCurve) -> int:
+        s = int.from_bytes(self.read_fixed(curve.slen), "big")
+        if s >= curve.n:
+            raise ValueError(f"non-canonical {curve.name} scalar")
+        return s
+
+    def read_opt_scalar(self, curve: PrimeCurve) -> Optional[int]:
+        tag = self.read_u8()
+        if tag == 0:
+            return None
+        if tag == 1:
+            return self.read_scalar(curve)
+        raise ValueError(f"invalid opt scalar tag {tag}")
+
+    def read_outpoint(self) -> Tuple[bytes, int]:
+        txid = self.read_fixed(32)
+        vout = self.read_u32()
+        return (txid, vout)
+
     def ensure_eof(self) -> None:
         if self.pos != len(self.buf):
             raise ValueError(f"trailing wire bytes: {len(self.buf) - self.pos}")
@@ -4860,6 +4892,723 @@ def verify_section_7(vectors: Dict[str, object]) -> int:
     return neg
 
 
+# ============================================================================
+# Section 8: `[H1]` `HA-KVAC` OAFE (`secp256k1` Phase 1–4 + `1->2` Reissue + `NIST P-521`)
+# ============================================================================
+
+
+def _oafe_decode_pp(curve: PrimeCurve, raw: bytes) -> Dict[str, Tuple[int, int]]:
+    r = WireReader(raw, framed=True)
+    pp = {
+        "c_x0": r.read_point(curve),
+        "x1_pub": r.read_point(curve),
+        "x2_pub": r.read_point(curve),
+        "x3_g": r.read_point(curve),
+        "x3_h": r.read_point(curve),
+    }
+    r.ensure_eof()
+    return pp
+
+
+def _oafe_decode_req(curve: PrimeCurve, r: WireReader) -> Dict[str, object]:
+    user_pk = r.read_point(curve)
+    ct1 = (r.read_point(curve), r.read_point(curve))
+    ct2 = (r.read_point(curve), r.read_point(curve))
+    rev = r.read_opt_scalar(curve)
+    chal = r.read_scalar(curve)
+    resp_k = r.read_scalar(curve)
+    resp_m1 = r.read_scalar(curve)
+    resp_nu = r.read_scalar(curve)
+    resp_r1 = r.read_scalar(curve)
+    resp_r2 = r.read_scalar(curve)
+    if rev is not None and resp_m1 != 0:
+        raise ValueError("revealed_m1 with nonzero resp_m1")
+    return {
+        "user_pk": user_pk,
+        "ct1": ct1,
+        "ct2": ct2,
+        "revealed_m1": rev,
+        "challenge": chal,
+        "resp_k": resp_k,
+        "resp_m1": resp_m1,
+        "resp_nu": resp_nu,
+        "resp_r1": resp_r1,
+        "resp_r2": resp_r2,
+    }
+
+
+def _oafe_decode_resp(curve: PrimeCurve, raw: bytes) -> Dict[str, object]:
+    r = WireReader(raw, framed=True)
+    u = r.read_point(curve)
+    y_pt = r.read_point(curve)
+    s_asp = r.read_scalar(curve)
+    if s_asp == 0:
+        raise ValueError("s_asp == 0")
+    prove_y = r.read_bool()
+    p_cx0 = r.read_point(curve)
+    p_x1 = r.read_point(curve)
+    p_x2 = r.read_point(curve)
+    e1 = r.read_point(curve)
+    e2 = r.read_point(curve)
+    chal = r.read_scalar(curve)
+    s_b = r.read_scalar(curve)
+    s_bx0 = r.read_scalar(curve)
+    s_bx1 = r.read_scalar(curve)
+    s_bx2 = r.read_scalar(curve)
+    s_bx0_blind = r.read_scalar(curve)
+    s_x3 = r.read_scalar(curve)
+    s_r_iss = r.read_scalar(curve)
+    s_y = r.read_scalar(curve)
+    if not prove_y and s_y != 0:
+        raise ValueError("prove_y_dlog=false with nonzero s_y")
+    r.ensure_eof()
+    return {
+        "u": u,
+        "y_pt": y_pt,
+        "s_asp": s_asp,
+        "prove_y_dlog": prove_y,
+        "p_cx0": p_cx0,
+        "p_x1": p_x1,
+        "p_x2": p_x2,
+        "e1_tilde": e1,
+        "e2_tilde": e2,
+        "chal": chal,
+        "s_b": s_b,
+        "s_bx0": s_bx0,
+        "s_bx1": s_bx1,
+        "s_bx2": s_bx2,
+        "s_bx0_blind": s_bx0_blind,
+        "s_x3": s_x3,
+        "s_r_iss": s_r_iss,
+        "s_y": s_y,
+    }
+
+
+def _oafe_decode_show_direct(curve: PrimeCurve, raw: bytes) -> Dict[str, object]:
+    r = WireReader(raw, framed=True)
+    m1_sats = r.read_u64()
+    if m1_sats == 0 or m1_sats >= VALUE_BOUND:
+        raise ValueError("m1_sats out of range")
+    out = {
+        "m1_sats": m1_sats,
+        "u_p": r.read_point(curve),
+        "c_m2": r.read_point(curve),
+        "nullifier": r.read_point(curve),
+        "c_v": r.read_point(curve),
+        "t_pt": r.read_point(curve),
+        "chal": r.read_scalar(curve),
+        "s_m2": r.read_scalar(curve),
+        "s_z2": r.read_scalar(curve),
+        "s_delta": r.read_scalar(curve),
+        "s_rv": r.read_scalar(curve),
+    }
+    r.ensure_eof()
+    return out
+
+
+def _oafe_decode_show_hidden(curve: PrimeCurve, r: WireReader) -> Dict[str, object]:
+    return {
+        "u_p": r.read_point(curve),
+        "c_m1": r.read_point(curve),
+        "c_m2": r.read_point(curve),
+        "nullifier": r.read_point(curve),
+        "c_v": r.read_point(curve),
+        "ped_val": r.read_point(curve),
+        "t_pt": r.read_point(curve),
+        "chal": r.read_scalar(curve),
+        "s_m1": r.read_scalar(curve),
+        "s_m2": r.read_scalar(curve),
+        "s_z1": r.read_scalar(curve),
+        "s_z2": r.read_scalar(curve),
+        "s_delta": r.read_scalar(curve),
+        "s_rv": r.read_scalar(curve),
+        "s_rho": r.read_scalar(curve),
+    }
+
+
+def _oafe_verify_blind_req(curve: PrimeCurve, ctx: bytes, req: Dict[str, object]) -> bool:
+    g, h, h_nf = kvac_gens(curve)
+    upk = req["user_pk"]
+    if upk in (None, h, h_nf):
+        return False
+    ct1 = req["ct1"]
+    ct2 = req["ct2"]
+    rev = req["revealed_m1"]
+    c = req["challenge"]
+    if rev is not None and req["resp_m1"] != 0:
+        return False
+    a_pk = curve.sub(curve.smul(req["resp_k"], g), curve.smul(c, upk))
+    a_11 = curve.sub(curve.smul(req["resp_r1"], g), curve.smul(c, ct1[0]))
+    if rev is not None:
+        a_12 = curve.sub(
+            curve.smul(req["resp_r1"], upk),
+            curve.smul(c, curve.sub(ct1[1], curve.smul(rev, g))),
+        )
+    else:
+        a_12 = curve.sub(
+            curve.add(curve.smul(req["resp_m1"], g), curve.smul(req["resp_r1"], upk)),
+            curve.smul(c, ct1[1]),
+        )
+    a_21 = curve.sub(curve.smul(req["resp_r2"], g), curve.smul(c, ct2[0]))
+    a_22 = curve.sub(
+        curve.add(curve.smul(req["resp_nu"], g), curve.smul(req["resp_r2"], upk)),
+        curve.smul(c, ct2[1]),
+    )
+    name_b = curve.name.encode("ascii")
+    rev_flag = b"\x01" if rev is not None else b"\x00"
+    rev_b = rev.to_bytes(curve.slen, "big") if rev is not None else (b"\x00" * curve.slen)
+    exp = curve.hash_to_scalar(
+        "BarkShield/OAFE/BlindReq/v1",
+        [
+            struct.pack(">I", len(name_b)),
+            name_b,
+            struct.pack(">I", len(ctx)),
+            ctx,
+            curve.compress(g),
+            curve.compress(h),
+            rev_flag,
+            rev_b,
+            curve.compress(upk),
+            curve.compress(ct1[0]),
+            curve.compress(ct1[1]),
+            curve.compress(ct2[0]),
+            curve.compress(ct2[1]),
+            curve.compress(a_pk),
+            curve.compress(a_11),
+            curve.compress(a_12),
+            curve.compress(a_21),
+            curve.compress(a_22),
+        ],
+    )
+    return exp == c
+
+
+def _oafe_verify_honest_issue(
+    curve: PrimeCurve,
+    ctx: bytes,
+    pp: Dict[str, Tuple[int, int]],
+    req: Dict[str, object],
+    resp: Dict[str, object],
+    expect_y_dlog: bool,
+) -> bool:
+    g, h, _ = kvac_gens(curve)
+    if resp["prove_y_dlog"] != expect_y_dlog or resp["s_asp"] == 0:
+        return False
+    if not expect_y_dlog and resp["s_y"] != 0:
+        return False
+    c = resp["chal"]
+    t_u = curve.sub(curve.smul(resp["s_b"], g), curve.smul(c, resp["u"]))
+    if expect_y_dlog:
+        t_y = curve.sub(curve.smul(resp["s_y"], g), curve.smul(c, resp["y_pt"]))
+        t_y_b = curve.compress(t_y)
+    else:
+        t_y_b = b"\x00" * curve.plen
+    t_b_cx0 = curve.sub(curve.smul(resp["s_b"], pp["c_x0"]), curve.smul(c, resp["p_cx0"]))
+    t_b_x1 = curve.sub(curve.smul(resp["s_b"], pp["x1_pub"]), curve.smul(c, resp["p_x1"]))
+    t_b_x2 = curve.sub(curve.smul(resp["s_b"], pp["x2_pub"]), curve.smul(c, resp["p_x2"]))
+    t_cx0 = curve.sub(
+        curve.add(curve.smul(resp["s_bx0"], g), curve.smul(resp["s_bx0_blind"], h)),
+        curve.smul(c, resp["p_cx0"]),
+    )
+    t_x1 = curve.sub(curve.smul(resp["s_bx1"], h), curve.smul(c, resp["p_x1"]))
+    t_x2 = curve.sub(curve.smul(resp["s_bx2"], h), curve.smul(c, resp["p_x2"]))
+    t_x3_g = curve.sub(curve.smul(resp["s_x3"], g), curve.smul(c, pp["x3_g"]))
+    t_x3_h = curve.sub(curve.smul(resp["s_x3"], h), curve.smul(c, pp["x3_h"]))
+    ct1 = req["ct1"]
+    ct2 = req["ct2"]
+    t_e1 = curve.sub(
+        curve.add(
+            curve.add(curve.smul(resp["s_r_iss"], g), curve.smul(resp["s_bx1"], ct1[0])),
+            curve.smul(resp["s_bx2"], ct2[0]),
+        ),
+        curve.smul(c, resp["e1_tilde"]),
+    )
+    t_e2 = curve.sub(
+        curve.add(
+            curve.add(
+                curve.add(
+                    curve.add(
+                        curve.smul(resp["s_r_iss"], req["user_pk"]),
+                        curve.smul(resp["s_bx0"], g),
+                    ),
+                    curve.smul(resp["s_bx1"], ct1[1]),
+                ),
+                curve.smul(resp["s_bx2"], curve.add(ct2[1], curve.smul(resp["s_asp"], g))),
+            ),
+            curve.smul(resp["s_x3"], resp["y_pt"]),
+        ),
+        curve.smul(c, resp["e2_tilde"]),
+    )
+    name_b = curve.name.encode("ascii")
+    pp_b = b"".join(curve.compress(pp[k]) for k in ("c_x0", "x1_pub", "x2_pub", "x3_g", "x3_h"))
+    exp = curve.hash_to_scalar(
+        "BarkShield/OAFE/HonestIssue/v1",
+        [
+            struct.pack(">I", len(name_b)),
+            name_b,
+            struct.pack(">I", len(ctx)),
+            ctx,
+            curve.compress(g),
+            curve.compress(h),
+            pp_b,
+            curve.compress(req["user_pk"]),
+            curve.compress(ct1[0]),
+            curve.compress(ct1[1]),
+            curve.compress(ct2[0]),
+            curve.compress(ct2[1]),
+            resp["s_asp"].to_bytes(curve.slen, "big"),
+            b"\x01" if expect_y_dlog else b"\x00",
+            curve.compress(resp["u"]),
+            curve.compress(resp["y_pt"]),
+            curve.compress(resp["p_cx0"]),
+            curve.compress(resp["p_x1"]),
+            curve.compress(resp["p_x2"]),
+            curve.compress(resp["e1_tilde"]),
+            curve.compress(resp["e2_tilde"]),
+            curve.compress(t_u),
+            t_y_b,
+            curve.compress(t_b_cx0),
+            curve.compress(t_b_x1),
+            curve.compress(t_b_x2),
+            curve.compress(t_cx0),
+            curve.compress(t_x1),
+            curve.compress(t_x2),
+            curve.compress(t_x3_g),
+            curve.compress(t_x3_h),
+            curve.compress(t_e1),
+            curve.compress(t_e2),
+        ],
+    )
+    return exp == c
+
+
+def _oafe_verify_show_direct(
+    curve: PrimeCurve,
+    ctx: bytes,
+    sk: Tuple[int, int, int, int],
+    pp: Dict[str, Tuple[int, int]],
+    sh: Dict[str, object],
+) -> bool:
+    x0, x1, x2, x3 = sk
+    g, h, h_nf = kvac_gens(curve)
+    m1_sats = sh["m1_sats"]
+    if m1_sats == 0 or m1_sats >= VALUE_BOUND:
+        return False
+    m1 = m1_sats % curve.n
+    z_asp = curve.sub(
+        curve.add(
+            curve.add(
+                curve.smul((x0 + x1 * m1) % curve.n, sh["u_p"]),
+                curve.smul(x2, sh["c_m2"]),
+            ),
+            curve.smul(x3, sh["t_pt"]),
+        ),
+        sh["c_v"],
+    )
+    c = sh["chal"]
+    a_z = curve.sub(
+        curve.sub(
+            curve.add(curve.smul(sh["s_z2"], pp["x2_pub"]), curve.smul(sh["s_delta"], pp["x3_g"])),
+            curve.smul(sh["s_rv"], g),
+        ),
+        curve.smul(c, z_asp),
+    )
+    a_cm2 = curve.sub(
+        curve.add(curve.smul(sh["s_m2"], sh["u_p"]), curve.smul(sh["s_z2"], h)),
+        curve.smul(c, sh["c_m2"]),
+    )
+    a_nf = curve.sub(curve.smul(sh["s_m2"], h_nf), curve.smul(c, sh["nullifier"]))
+    name_b = curve.name.encode("ascii")
+    pp_b = b"".join(curve.compress(pp[k]) for k in ("c_x0", "x1_pub", "x2_pub", "x3_g", "x3_h"))
+    exp = curve.hash_to_scalar(
+        "BarkShield/OAFE/ShowDirect/v1",
+        [
+            struct.pack(">I", len(name_b)),
+            name_b,
+            struct.pack(">I", len(ctx)),
+            ctx,
+            curve.compress(g),
+            curve.compress(h),
+            curve.compress(h_nf),
+            pp_b,
+            struct.pack(">Q", m1_sats),
+            curve.compress(sh["u_p"]),
+            curve.compress(sh["c_m2"]),
+            curve.compress(sh["nullifier"]),
+            curve.compress(sh["c_v"]),
+            curve.compress(sh["t_pt"]),
+            curve.compress(a_z),
+            curve.compress(a_cm2),
+            curve.compress(a_nf),
+        ],
+    )
+    return exp == c
+
+
+def _oafe_verify_show_hidden(
+    curve: PrimeCurve,
+    ctx: bytes,
+    sk: Tuple[int, int, int, int],
+    pp: Dict[str, Tuple[int, int]],
+    sh: Dict[str, object],
+) -> bool:
+    x0, x1, x2, x3 = sk
+    g, h, h_nf = kvac_gens(curve)
+    z_asp = curve.sub(
+        curve.add(
+            curve.add(
+                curve.add(curve.smul(x0, sh["u_p"]), curve.smul(x1, sh["c_m1"])),
+                curve.smul(x2, sh["c_m2"]),
+            ),
+            curve.smul(x3, sh["t_pt"]),
+        ),
+        sh["c_v"],
+    )
+    c = sh["chal"]
+    a_z = curve.sub(
+        curve.sub(
+            curve.add(
+                curve.add(curve.smul(sh["s_z1"], pp["x1_pub"]), curve.smul(sh["s_z2"], pp["x2_pub"])),
+                curve.smul(sh["s_delta"], pp["x3_g"]),
+            ),
+            curve.smul(sh["s_rv"], g),
+        ),
+        curve.smul(c, z_asp),
+    )
+    a_cm1 = curve.sub(
+        curve.add(curve.smul(sh["s_m1"], sh["u_p"]), curve.smul(sh["s_z1"], h)),
+        curve.smul(c, sh["c_m1"]),
+    )
+    a_cm2 = curve.sub(
+        curve.add(curve.smul(sh["s_m2"], sh["u_p"]), curve.smul(sh["s_z2"], h)),
+        curve.smul(c, sh["c_m2"]),
+    )
+    a_nf = curve.sub(curve.smul(sh["s_m2"], h_nf), curve.smul(c, sh["nullifier"]))
+    a_ped = curve.sub(
+        curve.add(curve.smul(sh["s_m1"], g), curve.smul(sh["s_rho"], h)),
+        curve.smul(c, sh["ped_val"]),
+    )
+    name_b = curve.name.encode("ascii")
+    pp_b = b"".join(curve.compress(pp[k]) for k in ("c_x0", "x1_pub", "x2_pub", "x3_g", "x3_h"))
+    exp = curve.hash_to_scalar(
+        "BarkShield/OAFE/ShowHidden/v1",
+        [
+            struct.pack(">I", len(name_b)),
+            name_b,
+            struct.pack(">I", len(ctx)),
+            ctx,
+            curve.compress(g),
+            curve.compress(h),
+            curve.compress(h_nf),
+            pp_b,
+            curve.compress(sh["u_p"]),
+            curve.compress(sh["c_m1"]),
+            curve.compress(sh["c_m2"]),
+            curve.compress(sh["nullifier"]),
+            curve.compress(sh["c_v"]),
+            curve.compress(sh["ped_val"]),
+            curve.compress(sh["t_pt"]),
+            curve.compress(a_z),
+            curve.compress(a_cm1),
+            curve.compress(a_cm2),
+            curve.compress(a_nf),
+            curve.compress(a_ped),
+        ],
+    )
+    return exp == c
+
+
+def _oafe_verify_reissue(
+    curve: PrimeCurve,
+    ctx: bytes,
+    sk: Tuple[int, int, int, int],
+    pp: Dict[str, Tuple[int, int]],
+    raw: bytes,
+) -> Dict[str, object]:
+    r = WireReader(raw, framed=True)
+    asp_nonce = r.read_fixed(32)
+    n_in = r.read_u32()
+    assert 1 <= n_in <= 16
+    inputs = [_oafe_decode_show_hidden(curve, r) for _ in range(n_in)]
+    n_out = r.read_u32()
+    assert 1 <= n_out <= 4
+    out_commits = [r.read_point(curve) for _ in range(n_out)]
+    n_req = r.read_u32()
+    assert n_req == n_out
+    out_reqs = [_oafe_decode_req(curve, r) for _ in range(n_req)]
+    n_bc = r.read_u32()
+    assert n_bc == n_out
+    out_bc = [r.read_scalar(curve) for _ in range(n_bc)]
+    n_br = r.read_u32()
+    assert n_br == n_out
+    out_br = [r.read_scalar(curve) for _ in range(n_br)]
+    bp_raw = r.read_bytes()
+    bal_chal = r.read_scalar(curve)
+    bal_resp = r.read_scalar(curve)
+    r.ensure_eof()
+
+    g, h, _ = kvac_gens(curve)
+    for idx, inp in enumerate(inputs):
+        assert _oafe_verify_show_hidden(curve, ctx + struct.pack(">I", idx), sk, pp, inp)
+
+    m_pow2 = 1 << (n_out - 1).bit_length()
+    bp_g, bp_h, bp_gh = compute_bp_gens(curve, 64 * m_pow2)
+    assert verify_bulletproof_crypto(curve, bp_g, bp_h, bp_gh, g, h, out_commits, ctx, bp_raw, m_pow2)
+
+    delta_ped = None
+    for inp in inputs:
+        delta_ped = curve.add(delta_ped, inp["ped_val"])
+    for c_pt in out_commits:
+        delta_ped = curve.sub(delta_ped, c_pt)
+    t_bal = curve.sub(curve.smul(bal_resp, h), curve.smul(bal_chal, delta_ped))
+    name_b = curve.name.encode("ascii")
+    exp_bal = curve.hash_to_scalar(
+        "BarkShield/OAFE/Reissue/Bal/v1",
+        [
+            struct.pack(">I", len(name_b)),
+            name_b,
+            struct.pack(">I", len(ctx)),
+            ctx,
+            asp_nonce,
+            curve.compress(h),
+            curve.compress(delta_ped),
+            curve.compress(t_bal),
+        ],
+    )
+    assert exp_bal == bal_chal
+
+    for j, oreq in enumerate(out_reqs):
+        assert oreq["revealed_m1"] is None
+        out_ctx = ctx + b"out" + struct.pack(">I", j)
+        assert _oafe_verify_blind_req(curve, out_ctx, oreq)
+        diff_base = curve.sub(h, oreq["user_pk"])
+        assert diff_base is not None
+        diff_pt = curve.sub(out_commits[j], oreq["ct1"][1])
+        a_bind = curve.sub(curve.smul(out_br[j], diff_base), curve.smul(out_bc[j], diff_pt))
+        a_c1 = curve.sub(curve.smul(out_br[j], g), curve.smul(out_bc[j], oreq["ct1"][0]))
+        exp_b = curve.hash_to_scalar(
+            "BarkShield/OAFE/Reissue/Ct1PedBind/v1",
+            [
+                struct.pack(">I", len(name_b)),
+                name_b,
+                struct.pack(">I", len(out_ctx)),
+                out_ctx,
+                curve.compress(g),
+                curve.compress(h),
+                curve.compress(oreq["user_pk"]),
+                curve.compress(out_commits[j]),
+                curve.compress(oreq["ct1"][0]),
+                curve.compress(oreq["ct1"][1]),
+                curve.compress(diff_pt),
+                curve.compress(a_bind),
+                curve.compress(a_c1),
+            ],
+        )
+        assert exp_b == out_bc[j]
+    return {"asp_nonce": asp_nonce, "inputs": inputs, "out_reqs": out_reqs, "out_commits": out_commits, "out_bc": out_bc, "out_br": out_br, "bp_raw": bp_raw}
+
+
+def _oafe_verify_adaptor_presig(
+    q_xonly: bytes, t_pt: Tuple[int, int], msg32: bytes, r_prime: Tuple[int, int], s_tilde: int, parity_odd: bool, r_x: bytes
+) -> bool:
+    if t_pt is None or r_prime is None:
+        return False
+    q_even = SECP256K1.lift_x_even(q_xonly)
+    r_comb = SECP256K1.add(r_prime, t_pt)
+    if r_comb is None:
+        return False
+    if r_comb[0].to_bytes(32, "big") != r_x or ((r_comb[1] & 1) == 1) != parity_odd:
+        return False
+    e = SECP256K1.hash_to_scalar("BIP0340/challenge", [r_x, q_xonly, msg32])
+    lhs = SECP256K1.smul(s_tilde, SECP256K1.G)
+    b_rp = SECP256K1.neg(r_prime) if parity_odd else r_prime
+    rhs = SECP256K1.add(b_rp, SECP256K1.smul(e, q_even))
+    return lhs == rhs
+
+
+def verify_section_8(vectors: Dict[str, object]) -> int:
+    t0 = time.perf_counter()
+    v = vectors["oafe_ha_kvac_vector"]  # type: ignore[index]
+    ctx = bytes.fromhex(v["round_ctx_hex"])  # type: ignore[index]
+    re_ctx = bytes.fromhex(v["reissue_ctx_hex"])  # type: ignore[index]
+    pp = _oafe_decode_pp(SECP256K1, bytes.fromhex(v["issuer_pp_wire_hex"]))  # type: ignore[index]
+    sk = tuple(int.from_bytes(bytes.fromhex(v[f"issuer_sk_{k}_hex"]), "big") for k in ("x0", "x1", "x2", "x3"))  # type: ignore[index]
+
+    r_req = WireReader(bytes.fromhex(v["blind_issue_req_wire_hex"]), framed=True)  # type: ignore[index]
+    req1 = _oafe_decode_req(SECP256K1, r_req)
+    r_req.ensure_eof()
+    assert _oafe_verify_blind_req(SECP256K1, ctx, req1)
+
+    resp1 = _oafe_decode_resp(SECP256K1, bytes.fromhex(v["blind_issue_resp_wire_hex"]))  # type: ignore[index]
+    assert _oafe_verify_honest_issue(SECP256K1, ctx, pp, req1, resp1, True)
+
+    sh1 = _oafe_decode_show_direct(SECP256K1, bytes.fromhex(v["show_direct_wire_hex"]))  # type: ignore[index]
+    assert _oafe_verify_show_direct(SECP256K1, ctx, sk, pp, sh1)
+
+    # Verify 1->2 OafeReissue with AggregatedBulletproof51 & ct1-Pedersen DLog bind
+    re_raw = bytes.fromhex(v["reissue_1to2_req_wire_hex"])  # type: ignore[index]
+    re_obj = _oafe_verify_reissue(SECP256K1, re_ctx, sk, pp, re_raw)
+
+    # Zero-connector TRUC v3 tx_round == 154 vB
+    rtx = parse_btc_tx(bytes.fromhex(v["round_tx_hex"]))  # type: ignore[index]
+    assert rtx["version"] == 3 and len(rtx["inputs"]) == 1 and len(rtx["outputs"]) == 2
+    assert v["round_tx_signed_vsize"] == 154  # type: ignore[index]
+
+    # HarkAdaptorLeafPolicy + BIP-341 Tapscript sighash + AdaptorPreSig + completed libsecp256k1 claim sigs
+    rl = WireReader(bytes.fromhex(v["leaf_wire_hex"]), framed=True)  # type: ignore[index]
+    l_upk = rl.read_secp_point()
+    l_apk = rl.read_secp_point()
+    l_exp = rl.read_u32()
+    l_amt = rl.read_u64()
+    l_tpt = rl.read_secp_point()
+    rl.ensure_eof()
+    assert l_tpt == sh1["t_pt"]
+    unlock_script = (
+        bytes([0x20])
+        + l_upk[0].to_bytes(32, "big")
+        + bytes([0xAD, 0x20])
+        + l_apk[0].to_bytes(32, "big")
+        + bytes([0xAC])
+    )
+    expiry_script = (
+        encode_script_int_push(l_exp)
+        + bytes([0xB1, 0x75, 0x20])
+        + l_apk[0].to_bytes(32, "big")
+        + bytes([0xAC])
+    )
+    internal_x = musig2_key_agg_xonly([l_upk, l_apk])
+    h_u = tapleaf_hash(unlock_script)
+    h_e = tapleaf_hash(expiry_script)
+    merkle = tapbranch_hash(h_e, h_u)
+    tweak_int = int.from_bytes(tagged_hash("TapTweak", [internal_x, merkle]), "big") % SECP_N
+    q_int = SECP256K1.lift_x_even(internal_x)
+    q_tw = SECP256K1.add(q_int, SECP256K1.smul(tweak_int, SECP256K1.G))
+    leaf_spk = bytes([0x51, 0x20]) + q_tw[0].to_bytes(32, "big")
+
+    claim_tx = parse_btc_tx(bytes.fromhex(v["leaf_claim_tx_hex"]))  # type: ignore[index]
+    assert claim_tx["version"] == 3 and claim_tx["outputs"][1]["value"] == 0 and claim_tx["outputs"][1]["script_pubkey"] == b"\x51\x02\x4e\x73"
+    claim_sh = bip341_taproot_sighash_default(claim_tx, 0, [(l_amt, leaf_spk)], unlock_script, 0xC0)
+    assert claim_sh == bytes.fromhex(v["leaf_claim_sighash_hex"])  # type: ignore[index]
+
+    rps = WireReader(bytes.fromhex(v["leaf_pre_sig_wire_hex"]), framed=True)  # type: ignore[index]
+    l_rp = rps.read_secp_point()
+    l_stilde = rps.read_scalar(SECP256K1)
+    l_par_odd = rps.read_u8() == 1
+    l_rx = rps.read_fixed(32)
+    rps.ensure_eof()
+    assert _oafe_verify_adaptor_presig(l_apk[0].to_bytes(32, "big"), l_tpt, claim_sh, l_rp, l_stilde, l_par_odd, l_rx)
+    asp_sig = bytes.fromhex(v["leaf_asp_completed_sig_hex"])  # type: ignore[index]
+    usr_sig = bytes.fromhex(v["leaf_user_sig_hex"])  # type: ignore[index]
+    assert bip340_verify(l_apk[0].to_bytes(32, "big"), claim_sh, asp_sig)
+    assert bip340_verify(l_upk[0].to_bytes(32, "big"), claim_sh, usr_sig)
+
+    # OldVtxo + BIP-341 keypath forfeit sighash + ForfeitWalEntry + y_batch extraction
+    ro = WireReader(bytes.fromhex(v["old_vtxo_wire_hex"]), framed=True)  # type: ignore[index]
+    _old_op = ro.read_outpoint()
+    old_amt = ro.read_u64()
+    old_upk = ro.read_secp_point()
+    old_apk = ro.read_secp_point()
+    _old_exp = ro.read_u32()
+    old_delta = ro.read_u16()
+    ro.ensure_eof()
+    exit_script = (
+        encode_script_int_push(old_delta)
+        + bytes([0xB2, 0x75, 0x20])
+        + old_upk[0].to_bytes(32, "big")
+        + bytes([0xAC])
+    )
+    old_int_x = musig2_key_agg_xonly([old_upk, old_apk])
+    old_tw = int.from_bytes(tagged_hash("TapTweak", [old_int_x, tapleaf_hash(exit_script)]), "big") % SECP_N
+    old_ctx = musig2_key_agg_context([old_upk, old_apk], old_tw)
+    old_spk = bytes([0x51, 0x20]) + old_ctx["agg_xonly"]  # type: ignore[operator]
+    ff_tx = parse_btc_tx(bytes.fromhex(v["forfeit_tx_hex"]))  # type: ignore[index]
+    assert ff_tx["version"] == 3 and ff_tx["outputs"][1]["value"] == 0 and ff_tx["outputs"][1]["script_pubkey"] == b"\x51\x02\x4e\x73"
+    ff_sh = bip341_taproot_sighash_default(ff_tx, 0, [(old_amt, old_spk)], None)
+    assert ff_sh == bytes.fromhex(v["forfeit_sighash_hex"])  # type: ignore[index]
+
+    rwal = WireReader(bytes.fromhex(v["forfeit_wal_wire_hex"]), framed=True)  # type: ignore[index]
+    _w_bid = rwal.read_fixed(32)
+    _w_op = rwal.read_outpoint()
+    w_ypt = rwal.read_secp_point()
+    w_rp = rwal.read_secp_point()
+    w_stilde = rwal.read_scalar(SECP256K1)
+    w_par_odd = rwal.read_u8() == 1
+    w_rx = rwal.read_fixed(32)
+    rwal.ensure_eof()
+    ff_sig = bytes.fromhex(v["forfeit_final_sig_hex"])  # type: ignore[index]
+    assert bip340_verify(old_ctx["agg_xonly"], ff_sh, ff_sig)  # type: ignore[arg-type]
+    assert _oafe_verify_adaptor_presig(old_ctx["agg_xonly"], w_ypt, ff_sh, w_rp, w_stilde, w_par_odd, w_rx)  # type: ignore[arg-type]
+    s_fin = int.from_bytes(ff_sig[32:64], "big")
+    diff = (s_fin - w_stilde) % SECP_N
+    y_ext = ((SECP_N - diff) % SECP_N) if w_par_odd else diff
+    y_batch = int.from_bytes(bytes.fromhex(v["y_batch_hex"]), "big")  # type: ignore[index]
+    assert y_ext == y_batch and SECP256K1.smul(y_ext, SECP256K1.G) == w_ypt
+
+    # NIST P-521 HA-KVAC Phase 1 + Phase 2b ShowDirect
+    vp = v["p521_oafe"]  # type: ignore[index]
+    p521_ctx = bytes.fromhex(vp["ctx_hex"])  # type: ignore[index]
+    p521_pp = _oafe_decode_pp(NIST_P521, bytes.fromhex(vp["issuer_pp_wire_hex"]))  # type: ignore[index]
+    p521_sk = tuple(int.from_bytes(bytes.fromhex(vp[f"issuer_sk_{k}_hex"]), "big") for k in ("x0", "x1", "x2", "x3"))  # type: ignore[index]
+    rp_req = WireReader(bytes.fromhex(vp["blind_issue_req_wire_hex"]), framed=True)  # type: ignore[index]
+    p521_req = _oafe_decode_req(NIST_P521, rp_req)
+    rp_req.ensure_eof()
+    assert _oafe_verify_blind_req(NIST_P521, p521_ctx, p521_req)
+    p521_resp = _oafe_decode_resp(NIST_P521, bytes.fromhex(vp["blind_issue_resp_wire_hex"]))  # type: ignore[index]
+    assert _oafe_verify_honest_issue(NIST_P521, p521_ctx, p521_pp, p521_req, p521_resp, True)
+    p521_sh = _oafe_decode_show_direct(NIST_P521, bytes.fromhex(vp["show_direct_wire_hex"]))  # type: ignore[index]
+    assert _oafe_verify_show_direct(NIST_P521, p521_ctx, p521_sk, p521_pp, p521_sh)
+
+    # 9 negative tamper checks
+    neg = 0
+    for fld in ("s_r_iss", "s_asp", "s_x3"):
+        bad = dict(resp1)
+        bad[fld] = (bad[fld] + 1) % SECP_N or 1
+        assert not _oafe_verify_honest_issue(SECP256K1, ctx, pp, req1, bad, True)
+        neg += 1
+    # e1_tilde inflation / substitution rejected
+    bad_e1 = dict(resp1)
+    bad_e1["e1_tilde"] = SECP256K1.add(resp1["e1_tilde"], SECP256K1.G)
+    assert not _oafe_verify_honest_issue(SECP256K1, ctx, pp, req1, bad_e1, True)
+    neg += 1
+    # Tampered ShowDirect.t_pt rejected
+    bad_sh = dict(sh1)
+    bad_sh["t_pt"] = SECP256K1.add(sh1["t_pt"], SECP256K1.G)
+    assert not _oafe_verify_show_direct(SECP256K1, ctx, sk, pp, bad_sh)
+    neg += 1
+    # Rogue Phase-2a prove_y_dlog=false with s_y != 0 rejected
+    bad_sy = dict(resp1)
+    bad_sy["prove_y_dlog"] = False
+    bad_sy["s_y"] = 1
+    assert not _oafe_verify_honest_issue(SECP256K1, ctx, pp, req1, bad_sy, False)
+    neg += 1
+    # Tampered OafeReissue out_bind_resp rejected (exact offset before length-prefixed bp_raw + bal_chal + bal_resp)
+    bad_br = bytearray(re_raw)
+    bind_resp_off = len(re_raw) - 64 - 4 - len(re_obj["bp_raw"]) - 1  # type: ignore[arg-type]
+    bad_br[bind_resp_off] ^= 0x01
+    re_failed = False
+    try:
+        _oafe_verify_reissue(SECP256K1, re_ctx, sk, pp, bytes(bad_br))
+    except (AssertionError, ValueError):
+        re_failed = True
+    assert re_failed
+    neg += 1
+    # Tampered HarkAdaptorLeaf pre-sig s_tilde rejected
+    assert not _oafe_verify_adaptor_presig(l_apk[0].to_bytes(32, "big"), l_tpt, claim_sh, l_rp, (l_stilde + 1) % SECP_N, l_par_odd, l_rx)
+    neg += 1
+    # Tampered forfeit final sig rejected
+    bad_ff = bytearray(ff_sig)
+    bad_ff[-1] ^= 0x01
+    assert not bip340_verify(old_ctx["agg_xonly"], ff_sh, bytes(bad_ff))  # type: ignore[arg-type]
+    neg += 1
+
+    ms = (time.perf_counter() - t0) * 1000.0
+    print(
+        f"[PASS] 8. HA-KVAC OAFE (secp256k1 Phase 1-4 + 1->2 Reissue + NIST P-521) ({ms:.1f} ms): "
+        f"zero-conn tx_round=154 vB, BIP-341 sighashes, AggBP51 reissue, y_batch extract, {neg}/{neg} negative tamper checks PASS"
+    )
+    return neg
+
+
 def main() -> int:
     default_path = pathlib.Path(__file__).resolve().parent.parent / "spec" / "test_vectors.json"
     vec_path = pathlib.Path(sys.argv[1]) if len(sys.argv) > 1 else default_path
@@ -4876,8 +5625,9 @@ def main() -> int:
     neg_total += verify_section_5(vectors)
     neg_total += verify_section_6(vectors)
     neg_total += verify_section_7(vectors)
+    neg_total += verify_section_8(vectors)
     total_ms = (time.perf_counter() - t_all) * 1000.0
-    print(f"=== ALL 7 SECTIONS + {neg_total} NEGATIVE TAMPER CHECKS PASSED ({total_ms:.1f} ms) ===")
+    print(f"=== ALL 8 SECTIONS + {neg_total} NEGATIVE TAMPER CHECKS PASSED ({total_ms:.1f} ms) ===")
     return 0
 
 

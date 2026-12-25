@@ -195,7 +195,7 @@ def BARK_SHIELD_PROTOCOL_ID : String := "BarkShield/v1"
 
 /-- Normative Bark-Shield domain-separation tags synced 1-to-1 with every live
     `"BarkShield/..."` literal in `rust/ark-shield-core/src/` (plus `BARK_SHIELD_PROTOCOL_ID =
-    "BarkShield/v1"`, totaling 52 distinct tags). Verified automatically in `scripts/verify_all.sh`
+    "BarkShield/v1"`, totaling 60 distinct tags). Verified automatically in `scripts/verify_all.sh`
     Step 5 and CI. -/
 def barkShieldDomainTags : List String :=
   [ "BarkShield/Adaptor/Challenge/v2",
@@ -215,6 +215,14 @@ def barkShieldDomainTags : List String :=
     "BarkShield/KVAC/Show/v2",
     "BarkShield/LN/AntiDoS/v1",
     "BarkShield/MuSig2Adaptor/noncecoef/v1",
+    "BarkShield/OAFE/BatchId/v1",
+    "BarkShield/OAFE/BlindReq/v1",
+    "BarkShield/OAFE/HonestIssue/v1",
+    "BarkShield/OAFE/MergeWeight/v1",
+    "BarkShield/OAFE/Reissue/Bal/v1",
+    "BarkShield/OAFE/Reissue/Ct1PedBind/v1",
+    "BarkShield/OAFE/ShowDirect/v1",
+    "BarkShield/OAFE/ShowHidden/v1",
     "BarkShield/P521Adaptor/Packed66/v1",
     "BarkShield/P521Schnorr/Packed66/v2",
     "BarkShield/PQ/AntiDoS/v1",
@@ -256,7 +264,7 @@ def listNoDup : List String → Bool
   | x :: xs => !(xs.contains x) && listNoDup xs
 
 /-- **Kernel-Verified Domain-Tag Distinctness:**
-    All 51 normative Bark-Shield domain-separation tags (52 including `BARK_SHIELD_PROTOCOL_ID`)
+    All 59 normative Bark-Shield domain-separation tags (60 including `BARK_SHIELD_PROTOCOL_ID`)
     are pairwise distinct (0 axioms!). -/
 theorem barkShield_domain_registry_pairwise_distinct :
     listNoDup (BARK_SHIELD_PROTOCOL_ID :: barkShieldDomainTags) = true := by

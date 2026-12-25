@@ -22,6 +22,7 @@ pub mod bulletproof;
 pub mod cred_backend;
 pub mod group_trait;
 pub mod kvac;
+pub mod oafe;
 #[cfg(feature = "p521")]
 pub mod p521_group;
 pub mod ptlc;

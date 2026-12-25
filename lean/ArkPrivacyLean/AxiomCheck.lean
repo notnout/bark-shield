@@ -34,6 +34,9 @@ import ArkPrivacyLean.WideScalarBias
 import ArkPrivacyLean.StealthAddress
 import ArkPrivacyLean.ArbitraryAmountPrivacy
 import ArkPrivacyLean.ToyNonVacuity
+import ArkPrivacyLean.OafeHaKvac
+import ArkPrivacyLean.OafeAdaptor
+import ArkPrivacyLean.OafeRoundSafety
 import ArkPrivacyLean.AxiomAudit
 
 #print axioms ArkPrivacy.mod_q_balance_implies_exact_nat_balance
@@ -316,6 +319,28 @@ import ArkPrivacyLean.AxiomAudit
 #print axioms ArkPrivacy.ArbitraryAmount.phase2_unredeemed_burn_eliminates_sender_odd_leaf
 #print axioms ArkPrivacy.ArbitraryAmount.canonical_amount_zero_odd_zero_burn
 #print axioms ArkPrivacy.RustRefinement.rust_arbitrary_send_conservation_and_policy
+#print axioms ArkPrivacy.Oafe.HaKvac.ha_kvac_honest_issue_completeness
+#print axioms ArkPrivacy.Oafe.HaKvac.ha_kvac_honest_issue_extract_binds_keys
+#print axioms ArkPrivacy.Oafe.HaKvac.ha_kvac_show_exact_iff
+#print axioms ArkPrivacy.Oafe.HaKvac.ha_kvac_show_direct_exact_iff
+#print axioms ArkPrivacy.Oafe.HaKvac.ha_kvac_show_direct_shvzk_perfect
+#print axioms ArkPrivacy.Oafe.HaKvac.ha_kvac_post_extraction_unlinkability_bijection
+#print axioms ArkPrivacy.Oafe.HaKvac.ha_kvac_sibling_split_unlinkability
+#print axioms ArkPrivacy.Oafe.HaKvac.ha_kvac_agm_unforgeability_with_e1_tilde
+#print axioms ArkPrivacy.Oafe.HaKvac.ha_kvac_agm_poly_identity_implies_collapsed
+#print axioms ArkPrivacy.Oafe.HaKvac.ha_kvac_agm_unforgeability_from_poly_identity
+#print axioms ArkPrivacy.Oafe.HaKvac.ha_kvac_merge_non_cancellation_unique_root
+#print axioms ArkPrivacy.Oafe.HaKvac.ha_kvac_nullifier_collision_bound
+#print axioms ArkPrivacy.Oafe.Adaptor.oafe_leaf_adaptor_complete_exact
+#print axioms ArkPrivacy.Oafe.Adaptor.oafe_multi_hop_affine_secret_exact
+#print axioms ArkPrivacy.Oafe.Adaptor.oafe_forfeit_musig2_extract_exact
+#print axioms ArkPrivacy.Oafe.Adaptor.oafe_expiry_guard_fair_exchange
+#print axioms ArkPrivacy.Oafe.RoundSafety.oafe_breaks_post_confirm_deadlock
+#print axioms ArkPrivacy.Oafe.RoundSafety.oafe_partial_merge_hazard_counterexample
+#print axioms ArkPrivacy.Oafe.RoundSafety.oafe_single_y_batch_eliminates_partial_merge
+#print axioms ArkPrivacy.Oafe.RoundSafety.oafe_toy_nonvacuity
+#print axioms ArkPrivacy.Oafe.RoundSafety.oafe_secp256k1_agm_unforgeability_raw
+#print axioms ArkPrivacy.Oafe.RoundSafety.oafe_p521_agm_unforgeability_raw
 
 -- Compile-Time Axiom Gate (`lake build` fails immediately on sorryAx / native_decide / custom axioms)
 open Lean Elab Command in
@@ -591,7 +616,29 @@ run_cmd ArkPrivacy.AxiomAudit.assertStandardAxioms [
   ``ArkPrivacy.ArbitraryAmount.phase1_fee_burn_leaks_mod500_to_phase2,
   ``ArkPrivacy.ArbitraryAmount.phase2_unredeemed_burn_eliminates_sender_odd_leaf,
   ``ArkPrivacy.ArbitraryAmount.canonical_amount_zero_odd_zero_burn,
-  ``ArkPrivacy.RustRefinement.rust_arbitrary_send_conservation_and_policy
+  ``ArkPrivacy.RustRefinement.rust_arbitrary_send_conservation_and_policy,
+  ``ArkPrivacy.Oafe.HaKvac.ha_kvac_honest_issue_completeness,
+  ``ArkPrivacy.Oafe.HaKvac.ha_kvac_honest_issue_extract_binds_keys,
+  ``ArkPrivacy.Oafe.HaKvac.ha_kvac_show_exact_iff,
+  ``ArkPrivacy.Oafe.HaKvac.ha_kvac_show_direct_exact_iff,
+  ``ArkPrivacy.Oafe.HaKvac.ha_kvac_show_direct_shvzk_perfect,
+  ``ArkPrivacy.Oafe.HaKvac.ha_kvac_post_extraction_unlinkability_bijection,
+  ``ArkPrivacy.Oafe.HaKvac.ha_kvac_sibling_split_unlinkability,
+  ``ArkPrivacy.Oafe.HaKvac.ha_kvac_agm_unforgeability_with_e1_tilde,
+  ``ArkPrivacy.Oafe.HaKvac.ha_kvac_agm_poly_identity_implies_collapsed,
+  ``ArkPrivacy.Oafe.HaKvac.ha_kvac_agm_unforgeability_from_poly_identity,
+  ``ArkPrivacy.Oafe.HaKvac.ha_kvac_merge_non_cancellation_unique_root,
+  ``ArkPrivacy.Oafe.HaKvac.ha_kvac_nullifier_collision_bound,
+  ``ArkPrivacy.Oafe.Adaptor.oafe_leaf_adaptor_complete_exact,
+  ``ArkPrivacy.Oafe.Adaptor.oafe_multi_hop_affine_secret_exact,
+  ``ArkPrivacy.Oafe.Adaptor.oafe_forfeit_musig2_extract_exact,
+  ``ArkPrivacy.Oafe.Adaptor.oafe_expiry_guard_fair_exchange,
+  ``ArkPrivacy.Oafe.RoundSafety.oafe_breaks_post_confirm_deadlock,
+  ``ArkPrivacy.Oafe.RoundSafety.oafe_partial_merge_hazard_counterexample,
+  ``ArkPrivacy.Oafe.RoundSafety.oafe_single_y_batch_eliminates_partial_merge,
+  ``ArkPrivacy.Oafe.RoundSafety.oafe_toy_nonvacuity,
+  ``ArkPrivacy.Oafe.RoundSafety.oafe_secp256k1_agm_unforgeability_raw,
+  ``ArkPrivacy.Oafe.RoundSafety.oafe_p521_agm_unforgeability_raw
 ]
 
 open Lean Elab Command in
@@ -628,5 +675,26 @@ run_cmd ArkPrivacy.AxiomAudit.assertConstructiveAxioms [
   ``ArkPrivacy.ArbitraryAmount.phase1_fee_burn_leaks_mod500_to_phase2,
   ``ArkPrivacy.ArbitraryAmount.phase2_unredeemed_burn_eliminates_sender_odd_leaf,
   ``ArkPrivacy.ArbitraryAmount.canonical_amount_zero_odd_zero_burn,
-  ``ArkPrivacy.CmzAgm.cmz14_missing_r_iss_forgery_exists
+  ``ArkPrivacy.CmzAgm.cmz14_missing_r_iss_forgery_exists,
+  ``ArkPrivacy.Oafe.HaKvac.ha_kvac_honest_issue_completeness,
+  ``ArkPrivacy.Oafe.HaKvac.ha_kvac_show_exact_iff,
+  ``ArkPrivacy.Oafe.HaKvac.ha_kvac_show_direct_exact_iff,
+  ``ArkPrivacy.Oafe.HaKvac.ha_kvac_show_direct_shvzk_perfect,
+  ``ArkPrivacy.Oafe.HaKvac.ha_kvac_post_extraction_unlinkability_bijection,
+  ``ArkPrivacy.Oafe.HaKvac.ha_kvac_sibling_split_unlinkability,
+  ``ArkPrivacy.Oafe.HaKvac.ha_kvac_agm_unforgeability_with_e1_tilde,
+  ``ArkPrivacy.Oafe.HaKvac.ha_kvac_agm_poly_identity_implies_collapsed,
+  ``ArkPrivacy.Oafe.HaKvac.ha_kvac_agm_unforgeability_from_poly_identity,
+  ``ArkPrivacy.Oafe.HaKvac.ha_kvac_merge_non_cancellation_unique_root,
+  ``ArkPrivacy.Oafe.HaKvac.ha_kvac_nullifier_collision_bound,
+  ``ArkPrivacy.Oafe.Adaptor.oafe_leaf_adaptor_complete_exact,
+  ``ArkPrivacy.Oafe.Adaptor.oafe_multi_hop_affine_secret_exact,
+  ``ArkPrivacy.Oafe.Adaptor.oafe_forfeit_musig2_extract_exact,
+  ``ArkPrivacy.Oafe.Adaptor.oafe_expiry_guard_fair_exchange,
+  ``ArkPrivacy.Oafe.RoundSafety.oafe_breaks_post_confirm_deadlock,
+  ``ArkPrivacy.Oafe.RoundSafety.oafe_partial_merge_hazard_counterexample,
+  ``ArkPrivacy.Oafe.RoundSafety.oafe_single_y_batch_eliminates_partial_merge,
+  ``ArkPrivacy.Oafe.RoundSafety.oafe_toy_nonvacuity,
+  ``ArkPrivacy.Oafe.RoundSafety.oafe_secp256k1_agm_unforgeability_raw,
+  ``ArkPrivacy.Oafe.RoundSafety.oafe_p521_agm_unforgeability_raw
 ]

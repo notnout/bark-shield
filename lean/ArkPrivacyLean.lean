@@ -22,5 +22,8 @@ import ArkPrivacyLean.WideScalarBias
 import ArkPrivacyLean.StealthAddress
 import ArkPrivacyLean.ArbitraryAmountPrivacy
 import ArkPrivacyLean.ToyNonVacuity
+import ArkPrivacyLean.OafeHaKvac
+import ArkPrivacyLean.OafeAdaptor
+import ArkPrivacyLean.OafeRoundSafety
 import ArkPrivacyLean.AxiomAudit
 import ArkPrivacyLean.AxiomCheck

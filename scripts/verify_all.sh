@@ -2,9 +2,9 @@
 # Single-Command Reproducible Audit & Verification Gate for Bark-Shield.
 #
 # Executes all 5 verification gates in strict fail-fast order:
-#   1. Lean 4 build + refinement_oracle + compile-time AxiomAudit / AxiomCheck.lean (272 pure-Lean + optional 15 lean-vcv; 0 sorryAx, 0 Lean.ofReduceBool)
+#   1. Lean 4 build + refinement_oracle + compile-time AxiomAudit / AxiomCheck.lean (294 pure-Lean + optional 15 lean-vcv; 0 sorryAx, 0 Lean.ofReduceBool)
 #   2. Rust `-D warnings` release test/refinement/E2E/PQ/red-team/audit-regression/500-user/fuzz suite
-#   3. Re-export `spec/test_vectors.json` & run zero-dependency Python 3 cross-verifier (43 negative checks)
+#   3. Re-export `spec/test_vectors.json` & run zero-dependency Python 3 cross-verifier (52 negative checks)
 #   4. Isolated Stage-3 mobile Peak RAM sanity check (`bench_pq_prover 1` & `2`)
 #   5. Repository, CALLA Mermaid & 3-way domain-tag parity hygiene audit (zero personal paths, zero stale legacy identifiers, zero forbidden macros, zero broken links, zero hype words)
 
@@ -39,10 +39,10 @@ echo "  Bark-Shield Reproducible Audit & Verification Gate"
 echo "========================================================================"
 
 # ----------------------------------------------------------------------------
-# Step 1: Lean 4 Build, Native Oracle & Strict Axiom Footprint Audit (272 + 15 VCV-io)
+# Step 1: Lean 4 Build, Native Oracle & Strict Axiom Footprint Audit (294 + 15 VCV-io)
 # ----------------------------------------------------------------------------
 echo ""
-echo "[Step 1/5] Lean 4 build + refinement_oracle + AxiomCheck.lean (272 theorems, compile-time AxiomAudit, 0 sorryAx, 0 Lean.ofReduceBool)..."
+echo "[Step 1/5] Lean 4 build + refinement_oracle + AxiomCheck.lean (294 theorems, compile-time AxiomAudit, 0 sorryAx, 0 Lean.ofReduceBool)..."
 (
     cd "$LEAN_DIR"
     lake build
@@ -74,13 +74,13 @@ for name, axs, _ in entries:
         if extra:
             bad.append((name, sorted(extra)))
 
-if len(entries) != 272:
-    print(f"ERROR: Expected exactly 272 audited Lean theorems, found {len(entries)}", file=sys.stderr)
+if len(entries) != 294:
+    print(f"ERROR: Expected exactly 294 audited Lean theorems, found {len(entries)}", file=sys.stderr)
     sys.exit(1)
 if bad:
     print(f"ERROR: Non-standard Lean axioms detected: {bad}", file=sys.stderr)
     sys.exit(1)
-print(f"[PASS] Step 1a: Pure Lean 4 build + refinement_oracle green; {len(entries)}/272 audited theorems clean (0 sorryAx, 0 Lean.ofReduceBool).")
+print(f"[PASS] Step 1a: Pure Lean 4 build + refinement_oracle green; {len(entries)}/294 audited theorems clean (0 sorryAx, 0 Lean.ofReduceBool).")
 PYEOF
 )
 
@@ -144,7 +144,7 @@ echo "[Step 2/5] Rust RUSTFLAGS='-D warnings' cargo test (verified-core + ark-sh
     RUSTFLAGS="-D warnings" cargo test "${CARGO_ARGS[@]}" --lib --no-default-features --release
     RUSTFLAGS="-D warnings" cargo check "${CARGO_ARGS[@]}" --release --all-targets
     RUSTFLAGS="-D warnings" cargo test "${CARGO_ARGS[@]}" --release
-    echo "[PASS] Step 2: Rust release tests (13 verified-core + 68 ark-shield-core incl. 28 audit regressions & 19,500 Lean diff checks; --no-default-features 9/9 lib tests clean) green with -D warnings."
+    echo "[PASS] Step 2: Rust release tests (13 verified-core + 80 ark-shield-core incl. 7 OAFE E2E/red-team, 29 audit regressions, 10 red-team & 19,500 Lean diff checks; --no-default-features 12/12 lib tests clean) green with -D warnings."
 )
 
 # ----------------------------------------------------------------------------

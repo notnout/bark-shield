@@ -1,6 +1,6 @@
 # Bark-Shield Proof Dependency Graph
 
-Machine-checked dependency map across both Lean 4 workspaces — the zero-Mathlib core library [`lean/ArkPrivacyLean/`](../lean/ArkPrivacyLean/) (**272 audited theorems/instances** across 24 proof modules + `AxiomAudit` + `AxiomCheck`, Lean `v4.33.1`, compile-time `run_cmd` axiom gate) and the split VCV-io workspace [`lean-vcv/BarkShieldVcv/`](../lean-vcv/BarkShieldVcv/) (**15 audited declarations** across 4 proof modules + `Audit`, Lean `v4.36.0`, importing `../lean` directly via `srcDir = "../lean"`).
+Machine-checked dependency map across both Lean 4 workspaces — the zero-Mathlib core library [`lean/ArkPrivacyLean/`](../lean/ArkPrivacyLean/) (**294 audited theorems/instances** across 27 proof modules + `AxiomAudit` + `AxiomCheck`, Lean `v4.33.1`, compile-time `run_cmd` axiom gate) and the split VCV-io workspace [`lean-vcv/BarkShieldVcv/`](../lean-vcv/BarkShieldVcv/) (**15 audited declarations** across 4 proof modules + `Audit`, Lean `v4.36.0`, importing `../lean` directly via `srcDir = "../lean"`).
 
 Companion verification inventory: [`FORMAL_VERIFICATION.md`](./FORMAL_VERIFICATION.md)
 
@@ -38,12 +38,12 @@ flowchart TD
         M_GRP["✓ Group.lean (3)<br/>PrimeOrder, PrimeGroup, mod-q Balance"]:::done
         M_P521C["✓ P521OrderPrimeCert.lean (1)<br/>63-Node Pratt/Lucas Cert for P521_N"]:::done
         M_LUC["✓ LucasPrimality.lean (30)<br/>SECP_N, SECP_P, KOALA_P, P521_P, P521_N"]:::done
-        M_FRAM["✓ TranscriptFraming.lean (7)<br/>U64_BE Injectivity, 52 Tags, XOF OutLen"]:::done
+        M_FRAM["✓ TranscriptFraming.lean (7)<br/>U64_BE Injectivity, 60 Tags, XOF OutLen"]:::done
         M_BIAS["✓ WideScalarBias.lean (9)<br/>66B vs 98B TV, 7-Spare-Bit Trap, Pack66"]:::done
         M_ST["◐ StealthAddress.lean (9)<br/>bshield1 ECDH, Shared-Scan DDH, Intra-Ark"]:::part
         M_ARB["✓ ArbitraryAmountPrivacy.lean (4)<br/>Mod-500 Law, Fee Leak, Phase2 Burn"]:::done
         M_TOY["✓ ToyNonVacuity.lean (8)<br/>ToyGroup Instantiations (SECP_N & P521_N)"]:::done
-        M_AUD["✓ AxiomAudit.lean & AxiomCheck.lean<br/>Compile-Time run_cmd Gate (272 Decls)"]:::done
+        M_AUD["✓ AxiomAudit.lean & AxiomCheck.lean<br/>Compile-Time run_cmd Gate (294 Decls)"]:::done
     end
     style CERT fill:none,stroke:#868e96
 
@@ -56,6 +56,9 @@ flowchart TD
         M_SESS["✓ SessionSafety.lean (9)<br/>Pre-Broadcast Forfeit vs hArk Deadlock, WALs"]:::done
         M_PRIV["✓ StateMachinePrivacy.lean (7)<br/>3-State Quarantine & Wakeup Density"]:::done
         M_REF["◐ RustRefinement.lean (10) + Oracle<br/>19,500 Diff Checks on verified-core Only"]:::part
+        M_OHK["◐ OafeHaKvac.lean (12)<br/>r_iss, s_asp, 0-Bit Bijection, Raw AGM"]:::part
+        M_OAD["✓ OafeAdaptor.lean (4)<br/>Leaf, Affine, Tweaked MuSig2, Expiry"]:::done
+        M_ORS["✓ OafeRoundSafety.lean (6)<br/>Deadlock-Free, Single-Root, SECP & P521"]:::done
     end
     style ALG fill:none,stroke:#868e96
 
@@ -110,6 +113,15 @@ flowchart TD
     M_SESS --> M_REF
     M_PRIV --> M_REF
     M_PQV --> M_REF
+    M_GRP --> M_OHK
+    M_FORK --> M_OHK
+    M_GRP --> M_OAD
+    M_OHK --> M_ORS
+    M_OAD --> M_ORS
+    M_SESS --> M_ORS
+    M_LUC --> M_ORS
+    M_TOY --> M_ORS
+    M_ORS --> M_AUD
 
     H_DLOG --> M_GAME
     H_ROM --> M_FORK
@@ -177,3 +189,4 @@ Every amber (`◐`) and grey (`○`) node in the graph above corresponds to an e
 | **`StealthAddress.lean`** | `◐` | ECDH completeness, view-only detection, uniform-tweak unlinkability, constructive DDH reduction (`SECP_N` & `P521_N`, non-vacuous in `ToyNonVacuity.lean`), and `payment_hash`-graph severance lemma conditional on canonical/`Phase2UnredeemedBurn` amounts | Models a single shared `scanPk` under a bijective-`H` ROM idealization (NOT adaptive two-address Gap-DH) and omits the $O(1/q)$ zero-scalar rejection-sampling gap vs. Rust |
 | **`RustRefinement.lean`** | `◐` | Hand-transcribed forward simulation (genuinely importing `ArbitraryAmountPrivacy.lean`, proving `burn < 500`, `burn = chg % 500`, and `500 ∣ amt -> burn = 0`) + `19,500` bit-exact compiled-oracle checks across `ark-shield-verified-core` (`quarantine`, `arb_send`, `mod500_pairs`, `wal`, `connector_gate`, `koala_gadgets`, `wire_framing`) | Automated MIR extraction (Charon/Aeneas) covering `kvac.rs`, `bulletproof.rs`, `ptlc.rs`, and `whir_stark/*`, plus constant-time `k256` / `secp256k1-zkp` FFI and `bitcoind -regtest` `submitpackage` CI (`O_MIR`) |
 | **`O_MUSIG` (Concurrent MuSig2)** | `○` | Single-session BIP-327/BIP-340 2-nonce & 3-of-3 keypath adaptor algebra (`PtlcBridge.lean`) and VCV-io single-party adaptive Schnorr + adaptor `<= DLog` (`lean-vcv/`) | Full multi-party concurrent adaptive 2-nonce MuSig2 / adaptor EUF-CMA proof in `lean-vcv/` |
+| **`OafeHaKvac.lean`** | `◐` | Completeness (`r_iss` + `s_asp`), 8-eq `x3` binding, `Show` iff/SHVZK, 0-bit post-extraction bijection, raw-polynomial AGM collapse & unforgeability (`SECP_N` & `P521_N`), `1/q` merge non-cancellation, nullifier collision bound | Static non-adaptive AGM model; adaptive blind-issuance AGM/ROM remains open (`O_CMZ`) |
