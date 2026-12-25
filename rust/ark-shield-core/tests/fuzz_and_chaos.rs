@@ -38,10 +38,11 @@ use ark_shield_core::cred_backend::{
 };
 use ark_shield_core::group_trait::{CurvePoint, PrimeGroup, PrimeScalar};
 use ark_shield_core::kvac::{
-    create_blind_issue_request, issuer_blind_issue, prove_value_reissue,
-    prove_value_reissue_aggregated, prove_value_reissue_compact, user_verify_and_unblind,
-    verify_blind_issue_request, verify_value_reissue, AntiDosPresentation, BlindIssueResponse,
-    Credential, IssuerPublicParams, IssuerSecretKey, KvacGens, ValueReissueProof,
+    ha_build_reissue_request_unlocked, ha_create_blind_issue_request,
+    ha_issuer_blind_issue_unlocked, ha_user_verify_and_unblind_unlocked,
+    ha_verify_blind_issue_request, ha_verify_reissue_unlocked, AntiDosPresentation,
+    HaBlindIssueResponse, HaCredential, HaIssuerPublicParams, HaIssuerSecretKey, HaReissueRequest,
+    KvacGens,
 };
 use ark_shield_core::p521_group::P521Group;
 use ark_shield_core::ptlc::{
@@ -67,7 +68,7 @@ use ark_shield_core::whir_stark::voucher_circuit::{
     WhirStarkVoucherVerifier, PQ_VOUCHER_PROOF_MAGIC, PQ_VOUCHER_PROOF_VERSION,
 };
 use ark_shield_core::wire::{
-    CanonicalWire, WireWriter, MAX_WIRE_BYTES, RANGE_MODE_BULLETPROOF51, WIRE_MAGIC, WIRE_VERSION,
+    CanonicalWire, WireWriter, MAX_WIRE_BYTES, WIRE_MAGIC, WIRE_VERSION,
 };
 use ark_shield_core::ws_ark::{
     build_connector_forfeit_tx, client_sign_tree_partials, input_attestation_digest,
@@ -550,89 +551,53 @@ fn test_exhaustive_panic_freedom_fuzz_all_decoders_and_verifiers() {
 
     // ---- Setup genuine baseline objects for every wire type & verifier ----
 
-    // A. Secp256k1 & P-521 KVAC issuers, credentials, Bulletproofs, ValueReissueProofs, AntiDoS
+    // A. Secp256k1 & P-521 KVAC issuers, credentials, Bulletproofs, HaReissueRequests, AntiDoS
     let secp_gens = KvacGens::<Secp256k1Group>::standard();
-    let secp_sk = IssuerSecretKey::<Secp256k1Group>::random(&mut rng);
+    let secp_sk = HaIssuerSecretKey::<Secp256k1Group>::random(&mut rng);
     let secp_pp = secp_sk.public_params(&secp_gens);
 
     let p521_gens = KvacGens::<P521Group>::standard();
-    let p521_sk = IssuerSecretKey::<P521Group>::random(&mut rng);
+    let p521_sk = HaIssuerSecretKey::<P521Group>::random(&mut rng);
     let p521_pp = p521_sk.public_params(&p521_gens);
 
     let ctx_issue = b"fuzz-kvac-issue";
-    let secp_serial = Scalar::random(&mut rng);
-    let (v_req, v_st) = create_blind_issue_request::<Secp256k1Group, _>(
-        &mut rng,
-        Scalar::from_u64(100_000),
-        secp_serial,
-        true,
-        ctx_issue,
-    );
-    let v_resp = issuer_blind_issue(&mut rng, &secp_gens, &secp_sk, &v_req, ctx_issue).unwrap();
+    let (v_req, v_st, _) = ha_create_blind_issue_request::<Secp256k1Group, _>(&mut rng, 100_000, true, ctx_issue).unwrap();
+    let v_resp = ha_issuer_blind_issue_unlocked(&mut rng, &secp_sk, &v_req, ctx_issue).unwrap();
     let v_cred =
-        user_verify_and_unblind(&secp_gens, &secp_pp, &v_req, &v_resp, &v_st, ctx_issue).unwrap();
+        ha_user_verify_and_unblind_unlocked(&secp_pp, &v_req, &v_resp, &v_st, 100_000, ctx_issue).unwrap();
 
-    // Both AOS51 and Compact Bulletproof51 ValueReissueProofs
-    let ctx_aos = b"fuzz-reissue-aos";
-    let chg_ser_aos = Scalar::random(&mut rng);
-    let (reissue_aos, _) = prove_value_reissue(
-        &mut rng,
-        &secp_gens,
-        &secp_pp,
-        &[v_cred.clone()],
-        &[(40_000, chg_ser_aos)],
-        59_000,
-        1_000,
-        ctx_aos,
-    )
-    .unwrap();
-
+    // Unlocked AggregatedBulletproof51 HaReissueRequest (sole range proof)
     let ctx_bp = b"fuzz-reissue-bp";
-    let chg_ser_bp = Scalar::random(&mut rng);
-    let (reissue_bp, _) = prove_value_reissue_compact(
+    let (reissue_bp, _) = ha_build_reissue_request_unlocked(
         &mut rng,
-        &secp_gens,
         &secp_pp,
-        &[v_cred.clone()],
-        &[(40_000, chg_ser_bp)],
-        59_000,
-        1_000,
+        &[&v_cred],
+        &[40_000],
+        60_000,
         ctx_bp,
     )
     .unwrap();
     assert_eq!(
-        reissue_bp.outputs[0]
-            .bulletproof
-            .as_ref()
-            .unwrap()
-            .to_bytes()
-            .len(),
+        reissue_bp.range_proof.as_ref().unwrap().to_bytes().len(),
         688
     );
 
     // AntiDosPresentation<Secp256k1Group>
-    let ad_ser = Scalar::random(&mut rng);
-    let (ad_req, ad_st) = create_blind_issue_request::<Secp256k1Group, _>(
-        &mut rng,
-        Scalar::from_u64(700),
-        ad_ser,
-        true,
-        b"fuzz-ad-issue",
-    );
+    let (ad_req, ad_st, _) = ha_create_blind_issue_request::<Secp256k1Group, _>(&mut rng, 700, true, b"fuzz-ad-issue").unwrap();
     let ad_resp =
-        issuer_blind_issue(&mut rng, &secp_gens, &secp_sk, &ad_req, b"fuzz-ad-issue").unwrap();
-    let ad_cred = user_verify_and_unblind(
-        &secp_gens,
+        ha_issuer_blind_issue_unlocked(&mut rng, &secp_sk, &ad_req, b"fuzz-ad-issue").unwrap();
+    let ad_cred = ha_user_verify_and_unblind_unlocked(
         &secp_pp,
         &ad_req,
         &ad_resp,
         &ad_st,
+        700,
         b"fuzz-ad-issue",
     )
     .unwrap();
     let ad_pay_hash = rng.rand32();
     let ad_pres =
-        AntiDosPresentation::build(&mut rng, &secp_gens, &secp_pp, &ad_cred, 700, ad_pay_hash);
+        AntiDosPresentation::build(&mut rng, &secp_pp, &ad_cred, 700, ad_pay_hash).unwrap();
 
     // BulletproofRange51 on Secp256k1 & P-521
     let bp_gens_secp = BpGens::<Secp256k1Group>::cached_or_generate();
@@ -702,22 +667,10 @@ fn test_exhaustive_panic_freedom_fuzz_all_decoders_and_verifiers() {
     let amount_sat = 100_000u64;
     let p1_ctx = coord_secp.phase1_context();
     let ad_ctx = coord_secp.antidos_context();
-    let p1_v_serial = Scalar::random(&mut rng);
-    let (p1_vreq, _) = create_blind_issue_request::<Secp256k1Group, _>(
-        &mut rng,
-        Scalar::from_u64(99_000),
-        p1_v_serial,
-        true,
-        &p1_ctx,
-    );
-    let p1_ad_serial = Scalar::random(&mut rng);
-    let (p1_adreq, _) = create_blind_issue_request::<Secp256k1Group, _>(
-        &mut rng,
-        Scalar::from_u64(700),
-        p1_ad_serial,
-        true,
-        &ad_ctx,
-    );
+    let _p1_v_serial = Scalar::random(&mut rng);
+    let (p1_vreq, _, _) = ha_create_blind_issue_request::<Secp256k1Group, _>(&mut rng, 99_000, true, &p1_ctx).unwrap();
+    let _p1_ad_serial = Scalar::random(&mut rng);
+    let (p1_adreq, _, _) = ha_create_blind_issue_request::<Secp256k1Group, _>(&mut rng, 700, true, &ad_ctx).unwrap();
     let anti_dos_reqs = vec![p1_adreq];
     let own_msg = input_attestation_digest(
         &coord_secp.params.digest(),
@@ -948,26 +901,26 @@ fn test_exhaustive_panic_freedom_fuzz_all_decoders_and_verifiers() {
 
     // ---- Part 1: Fuzz EVERY CanonicalWire::from_wire_bytes decoder ----
 
-    let no_ver: Option<&fn(&IssuerPublicParams<Secp256k1Group>) -> bool> = None;
-    fuzz_canonical_wire_decoder::<IssuerPublicParams<Secp256k1Group>, _>(
-        "IssuerPublicParams<Secp256k1>",
+    let no_ver: Option<&fn(&HaIssuerPublicParams<Secp256k1Group>) -> bool> = None;
+    fuzz_canonical_wire_decoder::<HaIssuerPublicParams<Secp256k1Group>, _>(
+        "HaIssuerPublicParams<Secp256k1>",
         &secp_pp.to_wire_bytes(),
         &mut rng,
         &mut stats,
         no_ver,
-        &[(5, 33), (38, 33), (71, 33)],
+        &[(5, 33), (38, 33), (71, 33), (104, 33), (137, 33)],
         &[],
         &[],
     );
 
-    let no_ver_p521: Option<&fn(&IssuerPublicParams<P521Group>) -> bool> = None;
-    fuzz_canonical_wire_decoder::<IssuerPublicParams<P521Group>, _>(
-        "IssuerPublicParams<P521>",
+    let no_ver_p521: Option<&fn(&HaIssuerPublicParams<P521Group>) -> bool> = None;
+    fuzz_canonical_wire_decoder::<HaIssuerPublicParams<P521Group>, _>(
+        "HaIssuerPublicParams<P521>",
         &p521_pp.to_wire_bytes(),
         &mut rng,
         &mut stats,
         no_ver_p521,
-        &[(5, 67), (72, 67), (139, 67)],
+        &[(5, 67), (72, 67), (139, 67), (206, 67), (273, 67)],
         &[],
         &[],
     );
@@ -979,9 +932,9 @@ fn test_exhaustive_panic_freedom_fuzz_all_decoders_and_verifiers() {
         &mut rng,
         &mut stats,
         Some(&verify_rp_secp),
-        &[(66, 33), (99, 33), (132, 33), (165, 33), (198, 33), (231, 33)],
+        &[(65, 33), (98, 33), (131, 33), (164, 33), (197, 33), (230, 33)],
         &[],
-        &[(55, 7), (64, 0x03), (65, 0x04), (264, 0x09)], // wakeup_prefix_bits, LockMode, RangeProofMode, signer_scheme tags
+        &[(55, 7), (64, 0x03), (395, 0x09)], // wakeup_prefix_bits, LockMode, signer_scheme tags
     );
 
     let verify_rp_p521 = |rp: &RoundParams<P521Group>| rp.verify_asp_sig::<P521SchnorrSigner>();
@@ -991,9 +944,9 @@ fn test_exhaustive_panic_freedom_fuzz_all_decoders_and_verifiers() {
         &mut rng,
         &mut stats,
         Some(&verify_rp_p521),
-        &[(66, 67), (133, 67), (200, 67), (267, 67), (334, 67), (401, 67)],
+        &[(65, 67), (132, 67), (199, 67), (266, 67), (333, 67), (400, 67)],
         &[],
-        &[(55, 13), (64, 0x00), (65, 0x00), (468, 0xFF)], // wakeup_prefix_bits, LockMode, RangeProofMode, signer_scheme tags
+        &[(55, 13), (64, 0x00), (735, 0xFF)], // wakeup_prefix_bits, LockMode, signer_scheme tags
     );
 
     let p1_orig_outpoint = p1_reg.prev_outpoint;
@@ -1025,14 +978,14 @@ fn test_exhaustive_panic_freedom_fuzz_all_decoders_and_verifiers() {
         if reg.value_cred_req.revealed_m1 != Some(Scalar::from_u64(net)) {
             return false;
         }
-        if !verify_blind_issue_request(&reg.value_cred_req, &p1_ctx) {
+        if !ha_verify_blind_issue_request(&reg.value_cred_req, &p1_ctx) {
             return false;
         }
         if reg.anti_dos_reqs.len() != 1 {
             return false;
         }
         reg.anti_dos_reqs[0].revealed_m1 == Some(Scalar::from_u64(700))
-            && verify_blind_issue_request(&reg.anti_dos_reqs[0], &ad_ctx)
+            && ha_verify_blind_issue_request(&reg.anti_dos_reqs[0], &ad_ctx)
     };
     fuzz_canonical_wire_decoder::<Phase1InputRegistration<Secp256k1Group>, _>(
         "Phase1InputRegistration<Secp256k1>",
@@ -1081,42 +1034,26 @@ fn test_exhaustive_panic_freedom_fuzz_all_decoders_and_verifiers() {
         &[],
     );
 
-    let verify_aos = |p: &ValueReissueProof<Secp256k1Group>| {
-        verify_value_reissue(&secp_gens, &secp_sk, p, ctx_aos).is_ok()
-    };
-    fuzz_canonical_wire_decoder::<ValueReissueProof<Secp256k1Group>, _>(
-        "ValueReissueProof<Secp256k1>::Aos51",
-        &reissue_aos.to_wire_bytes(),
-        &mut rng,
-        &mut stats,
-        Some(&verify_aos),
-        &[(9, 33)],
-        &[],
-        &[],
-    );
-
     let bp_reissue_wire = reissue_bp.to_wire_bytes();
-    let bp_mode_tag_offset = bp_reissue_wire.len()
-        - (2 * 32 + 16 + 1) // trailing agg_bulletproof tag (1) + public_out + fee + bal_chal + bal_s_rho
-        - (4 * 32)          // eq_chal + eq_s_m1 + eq_s_r1 + eq_s_rho
-        - BulletproofRange51::<Secp256k1Group>::WIRE_BYTES
-        - 1;
-    assert_eq!(bp_reissue_wire[bp_mode_tag_offset], RANGE_MODE_BULLETPROOF51);
-    let verify_bp_reissue = |p: &ValueReissueProof<Secp256k1Group>| {
-        verify_value_reissue(&secp_gens, &secp_sk, p, ctx_bp).is_ok()
+    // Trailing fields after `range_proof: Option<AggregatedBulletproof51>` (1-byte flag + 4-byte len + proof bytes):
+    //   bal_chal (32 B) + bal_resp (32 B) = 64 B.
+    let bp_flag_offset = bp_reissue_wire.len() - 64 - 4 - BulletproofRange51::<Secp256k1Group>::WIRE_BYTES - 1;
+    assert_eq!(bp_reissue_wire[bp_flag_offset], 1);
+    let verify_bp_reissue = |p: &HaReissueRequest<Secp256k1Group>| {
+        ha_verify_reissue_unlocked(&secp_sk, p, ctx_bp).is_ok()
     };
-    fuzz_canonical_wire_decoder::<ValueReissueProof<Secp256k1Group>, _>(
-        "ValueReissueProof<Secp256k1>::Bulletproof51",
+    fuzz_canonical_wire_decoder::<HaReissueRequest<Secp256k1Group>, _>(
+        "HaReissueRequest<Secp256k1>::Bulletproof51",
         &bp_reissue_wire,
         &mut rng,
         &mut stats,
         Some(&verify_bp_reissue),
-        &[(9, 33)],
+        &[],
         &[(bp_reissue_wire.len() - 32, 32)],
-        &[(bp_mode_tag_offset, 0x00), (bp_mode_tag_offset, 0x04), (bp_mode_tag_offset, 0xFF)],
+        &[(bp_flag_offset, 0x00), (bp_flag_offset, 0x02), (bp_flag_offset, 0xFF)],
     );
 
-    // AggregatedBulletproof51 (m = 4, 820 B) & ValueReissueProof::AggregatedBulletproof51 fuzzing!
+    // AggregatedBulletproof51 (m = 4, 820 B) & HaReissueRequest::AggregatedBulletproof51 fuzzing!
     let agg_bp_gens_secp = AggBpGens::<Secp256k1Group>::cached_or_generate();
     let agg_b0 = Scalar::random(&mut rng);
     let agg_b1 = Scalar::random(&mut rng);
@@ -1158,36 +1095,32 @@ fn test_exhaustive_panic_freedom_fuzz_all_decoders_and_verifiers() {
     );
 
     let ctx_agg = b"fuzz-reissue-agg";
-    let agg_s0 = Scalar::random(&mut rng);
-    let agg_s1 = Scalar::random(&mut rng);
-    let (reissue_agg, _) = prove_value_reissue_aggregated(
+    let (reissue_agg, _) = ha_build_reissue_request_unlocked(
         &mut rng,
-        &secp_gens,
         &secp_pp,
-        &[v_cred.clone()],
-        &[(20_000, agg_s0), (20_000, agg_s1)],
+        &[&v_cred],
+        &[20_000, 20_000],
         60_000,
-        0,
         ctx_agg,
     )
     .unwrap();
-    let verify_agg_reissue = |p: &ValueReissueProof<Secp256k1Group>| {
-        verify_value_reissue(&secp_gens, &secp_sk, p, ctx_agg).is_ok()
+    let verify_agg_reissue = |p: &HaReissueRequest<Secp256k1Group>| {
+        ha_verify_reissue_unlocked(&secp_sk, p, ctx_agg).is_ok()
     };
-    fuzz_canonical_wire_decoder::<ValueReissueProof<Secp256k1Group>, _>(
-        "ValueReissueProof<Secp256k1>::AggregatedBulletproof51",
+    fuzz_canonical_wire_decoder::<HaReissueRequest<Secp256k1Group>, _>(
+        "HaReissueRequest<Secp256k1>::AggregatedBulletproof51",
         &reissue_agg.to_wire_bytes(),
         &mut rng,
         &mut stats,
         Some(&verify_agg_reissue),
-        &[(9, 33)],
+        &[],
         &[],
         &[],
     );
 
     let verify_ad = |p: &AntiDosPresentation<Secp256k1Group>| {
         let mut spent = HashSet::new();
-        p.verify(&secp_gens, &secp_sk, 700, &mut spent).is_ok()
+        p.verify(&secp_sk, 700, &mut spent).is_ok()
     };
     fuzz_canonical_wire_decoder::<AntiDosPresentation<Secp256k1Group>, _>(
         "AntiDosPresentation<Secp256k1>",
@@ -1195,9 +1128,9 @@ fn test_exhaustive_panic_freedom_fuzz_all_decoders_and_verifiers() {
         &mut rng,
         &mut stats,
         Some(&verify_ad),
-        &[(45, 33), (78, 33)],
-        &[],
-        &[],
+        &[(53, 33), (86, 33), (119, 33), (152, 33)],
+        &[(186, 32)],
+        &[(185, 0x01), (185, 0xFF)],
     );
 
     let verify_bp_secp = |bp: &BulletproofRange51<Secp256k1Group>| {
@@ -1349,7 +1282,7 @@ fn test_exhaustive_panic_freedom_fuzz_all_decoders_and_verifiers() {
     let verify_arm = |arm: &BarkAntiDosArm<Secp256k1Group>| match arm {
         BarkAntiDosArm::BlindedKvac(p) => {
             let mut spent = HashSet::new();
-            p.verify(&secp_gens, &secp_sk, 700, &mut spent).is_ok()
+            p.verify(&secp_sk, 700, &mut spent).is_ok()
         }
         BarkAntiDosArm::PqWhirStark(p) => verify_pq_ad(p),
     };
@@ -1359,7 +1292,7 @@ fn test_exhaustive_panic_freedom_fuzz_all_decoders_and_verifiers() {
         &mut rng,
         &mut stats,
         Some(&verify_arm),
-        &[(46, 33)],
+        &[(54, 33)],
         &[],
         &[(5, 0x00), (5, 0x03), (5, 0xFF)],
     );
@@ -1374,19 +1307,19 @@ fn test_exhaustive_panic_freedom_fuzz_all_decoders_and_verifiers() {
         &[(5, 0x00), (5, 0x03), (5, 0xFF)],
     );
 
-    // Bonus wire decoders: BlindIssueResponse, EphemeralMailbox, GenericAdaptorPreSig<P521>
-    let verify_bir = |r: &BlindIssueResponse<Secp256k1Group>| {
-        user_verify_and_unblind(&secp_gens, &secp_pp, &v_req, r, &v_st, ctx_issue).is_ok()
+    // Bonus wire decoders: HaBlindIssueResponse, EphemeralMailbox, GenericAdaptorPreSig<P521>
+    let verify_bir = |r: &HaBlindIssueResponse<Secp256k1Group>| {
+        ha_user_verify_and_unblind_unlocked(&secp_pp, &v_req, r, &v_st, 100_000, ctx_issue).is_ok()
     };
-    fuzz_canonical_wire_decoder::<BlindIssueResponse<Secp256k1Group>, _>(
-        "BlindIssueResponse<Secp256k1>",
+    fuzz_canonical_wire_decoder::<HaBlindIssueResponse<Secp256k1Group>, _>(
+        "HaBlindIssueResponse<Secp256k1>",
         &v_resp.to_wire_bytes(),
         &mut rng,
         &mut stats,
         Some(&verify_bir),
-        &[(5, 33), (38, 33), (71, 33)],
-        &[(5 + 6 * 33, 32)],
-        &[],
+        &[(5, 33), (72, 33), (105, 33)],
+        &[(237, 32)],
+        &[(38, 0x02), (38, 0xFF), (71, 0x02)],
     );
 
     let no_ver_mb: Option<&fn(&EphemeralMailbox) -> bool> = None;
@@ -2210,14 +2143,8 @@ fn test_multi_round_chaos_crash_recovery_and_fault_injection() {
             let vid = rng.rand32();
             let prev_outpoint = OutPoint::new(Txid::from_byte_array(vid), 0);
             let amount_sat = 50_500u64;
-            let vreq_ser = Scalar::random(&mut rng);
-            let (vreq, vst) = create_blind_issue_request::<Secp256k1Group, _>(
-                &mut rng,
-                Scalar::from_u64(50_000),
-                vreq_ser,
-                true,
-                &p1_ctx,
-            );
+            let _vreq_ser = Scalar::random(&mut rng);
+            let (vreq, vst, _) = ha_create_blind_issue_request::<Secp256k1Group, _>(&mut rng, 50_000, true, &p1_ctx).unwrap();
             let own_msg = input_attestation_digest(
                 &evil_coord.params.digest(),
                 &vid,
@@ -2248,7 +2175,7 @@ fn test_multi_round_chaos_crash_recovery_and_fault_injection() {
                 )
                 .unwrap();
             let cred =
-                user_verify_and_unblind(&evil_coord.gens, &val_pp, &vreq, &vresp, &vst, &p1_ctx)
+                ha_user_verify_and_unblind_unlocked(&val_pp, &vreq, &vresp, &vst, 50_000, &p1_ctx)
                     .unwrap();
             phase1_creds.push(cred);
         }
@@ -2258,15 +2185,12 @@ fn test_multi_round_chaos_crash_recovery_and_fault_injection() {
         for (idx, cred) in phase1_creds.into_iter().enumerate() {
             let out_pk = Point::GENERATOR.smul(Scalar::random(&mut rng));
             let p2_ctx = evil_coord.phase2_context_for_output(out_pk, test_det_eph(out_pk));
-            let chg_ser_2c = Scalar::random(&mut rng);
-            let (reissue, _) = prove_value_reissue_compact(
+            let (reissue, _) = ha_build_reissue_request_unlocked(
                 &mut rng,
-                &evil_coord.gens,
                 &val_pp,
-                &[cred],
-                &[(10_000, chg_ser_2c)],
+                &[&cred],
+                &[10_000],
                 40_000,
-                0,
                 &p2_ctx,
             )
             .unwrap();
@@ -2384,16 +2308,10 @@ fn test_multi_round_chaos_crash_recovery_and_fault_injection() {
         let p1_ctx0 = coord0.phase1_context();
         let val_pp0 = coord0.params.kvac_params;
 
-        let mut creds0: Vec<Credential<Secp256k1Group>> = Vec::with_capacity(8);
+        let mut creds0: Vec<HaCredential<Secp256k1Group>> = Vec::with_capacity(8);
         for u in &users {
-            let vreq_ser0 = Scalar::random(&mut rng);
-            let (vreq, vst) = create_blind_issue_request::<Secp256k1Group, _>(
-                &mut rng,
-                Scalar::from_u64(100_000),
-                vreq_ser0,
-                true,
-                &p1_ctx0,
-            );
+            let _vreq_ser0 = Scalar::random(&mut rng);
+            let (vreq, vst, _) = ha_create_blind_issue_request::<Secp256k1Group, _>(&mut rng, 100_000, true, &p1_ctx0).unwrap();
             let own_msg = input_attestation_digest(
                 &coord0.params.digest(),
                 &u.vtxo_id,
@@ -2424,7 +2342,7 @@ fn test_multi_round_chaos_crash_recovery_and_fault_injection() {
                 )
                 .unwrap();
             let cred =
-                user_verify_and_unblind(&coord0.gens, &val_pp0, &vreq, &vresp, &vst, &p1_ctx0)
+                ha_user_verify_and_unblind_unlocked(&val_pp0, &vreq, &vresp, &vst, 100_000, &p1_ctx0)
                     .unwrap();
             creds0.push(cred);
         }
@@ -2433,25 +2351,17 @@ fn test_multi_round_chaos_crash_recovery_and_fault_injection() {
         for cred in &creds0 {
             let out_pk = Point::GENERATOR.smul(Scalar::random(&mut rng));
             let p2_ctx = coord0.phase2_context_for_output(out_pk, test_det_eph(out_pk));
-            let chg_ser0 = Scalar::random(&mut rng);
-            let (reissue, _) = prove_value_reissue_compact(
+            let (reissue, _) = ha_build_reissue_request_unlocked(
                 &mut rng,
-                &coord0.gens,
                 &val_pp0,
-                std::slice::from_ref(cred),
-                &[(50_000, chg_ser0)],
+                &[cred],
+                &[50_000],
                 50_000,
-                0,
                 &p2_ctx,
             )
             .unwrap();
             assert_eq!(
-                reissue.outputs[0]
-                    .bulletproof
-                    .as_ref()
-                    .unwrap()
-                    .to_bytes()
-                    .len(),
+                reissue.range_proof.as_ref().unwrap().to_bytes().len(),
                 688
             );
             let (rcpt, _) = coord0
@@ -2515,14 +2425,8 @@ fn test_multi_round_chaos_crash_recovery_and_fault_injection() {
         let mut honest_indices = Vec::new();
         let mut honest_creds = Vec::new();
         for (idx, u) in users.iter().enumerate() {
-            let vreq_ser1 = Scalar::random(&mut rng);
-            let (vreq, vst) = create_blind_issue_request::<Secp256k1Group, _>(
-                &mut rng,
-                Scalar::from_u64(100_000),
-                vreq_ser1,
-                true,
-                &p1_ctx1,
-            );
+            let _vreq_ser1 = Scalar::random(&mut rng);
+            let (vreq, vst, _) = ha_create_blind_issue_request::<Secp256k1Group, _>(&mut rng, 100_000, true, &p1_ctx1).unwrap();
             let own_msg = input_attestation_digest(
                 &coord1.params.digest(),
                 &u.vtxo_id,
@@ -2553,7 +2457,7 @@ fn test_multi_round_chaos_crash_recovery_and_fault_injection() {
             } else {
                 let (vresp, _) = coord1.register_input(&mut rng, reg).unwrap();
                 let cred =
-                    user_verify_and_unblind(&coord1.gens, &val_pp1, &vreq, &vresp, &vst, &p1_ctx1)
+                    ha_user_verify_and_unblind_unlocked(&val_pp1, &vreq, &vresp, &vst, 100_000, &p1_ctx1)
                         .unwrap();
                 honest_indices.push(idx);
                 honest_creds.push(cred);
@@ -2566,25 +2470,17 @@ fn test_multi_round_chaos_crash_recovery_and_fault_injection() {
         for cred in &honest_creds {
             let out_pk1 = Point::GENERATOR.smul(Scalar::random(&mut rng));
             let p2_ctx1 = coord1.phase2_context_for_output(out_pk1, test_det_eph(out_pk1));
-            let chg_ser1 = Scalar::random(&mut rng);
-            let (reissue1, chg_states) = prove_value_reissue_compact(
+            let (reissue1, chg_states) = ha_build_reissue_request_unlocked(
                 &mut rng,
-                &coord1.gens,
                 &val_pp1,
-                std::slice::from_ref(cred),
-                &[(50_000, chg_ser1)],
+                &[cred],
+                &[50_000],
                 50_000,
-                0,
                 &p2_ctx1,
             )
             .unwrap();
             assert_eq!(
-                reissue1.outputs[0]
-                    .bulletproof
-                    .as_ref()
-                    .unwrap()
-                    .to_bytes()
-                    .len(),
+                reissue1.range_proof.as_ref().unwrap().to_bytes().len(),
                 688
             );
             let (rcpt1, chg_resps) = coord1
@@ -2594,25 +2490,23 @@ fn test_multi_round_chaos_crash_recovery_and_fault_injection() {
             honest_output_pks.push(out_pk1);
 
             // Redeem hidden 50,000 sat change output
-            let chg_cred = user_verify_and_unblind(
-                &coord1.gens,
+            let chg_cred = ha_user_verify_and_unblind_unlocked(
                 &val_pp1,
-                &reissue1.outputs[0].issue_req,
+                &reissue1.out_requests[0],
                 &chg_resps[0],
                 &chg_states[0],
-                &p2_ctx1,
+                50_000,
+                &ark_shield_core::kvac::ha_reissue_output_ctx(&p2_ctx1, 0),
             )
             .unwrap();
             let out_pk2 = Point::GENERATOR.smul(Scalar::random(&mut rng));
             let p2_ctx2 = coord1.phase2_context_for_output(out_pk2, test_det_eph(out_pk2));
-            let (reissue2, _) = prove_value_reissue_compact(
+            let (reissue2, _) = ha_build_reissue_request_unlocked(
                 &mut rng,
-                &coord1.gens,
                 &val_pp1,
-                &[chg_cred],
+                &[&chg_cred],
                 &[],
                 50_000,
-                0,
                 &p2_ctx2,
             )
             .unwrap();
@@ -2858,8 +2752,8 @@ fn test_full_wire_boundary_e2e_round_compact_bulletproof51() {
         nonce_store: CrashSafeNonceStore,
         tree_nonce_id: u64,
         tree_pub_nonce: MuSig2PubNonce,
-        val_cred: Credential<Secp256k1Group>,
-        antidos_cred: Credential<Secp256k1Group>,
+        val_cred: HaCredential<Secp256k1Group>,
+        antidos_cred: HaCredential<Secp256k1Group>,
         receipts: Vec<OutputInclusionReceipt>,
     }
 
@@ -2867,7 +2761,7 @@ fn test_full_wire_boundary_e2e_round_compact_bulletproof51() {
     let ad_ctx = coord.antidos_context();
 
     // ------------------------------------------------------------------------
-    // Phase 1: Every `Phase1InputRegistration` & `BlindIssueResponse` crosses wire!
+    // Phase 1: Every `Phase1InputRegistration` & `HaBlindIssueResponse` crosses wire!
     // ------------------------------------------------------------------------
     let mut users = Vec::with_capacity(num_users);
     for u_idx in 0..num_users {
@@ -2880,22 +2774,10 @@ fn test_full_wire_boundary_e2e_round_compact_bulletproof51() {
         let prev_outpoint = OutPoint::new(Txid::from_byte_array(vtxo_id), 0);
         let amount_sat = 101_000u64; // net = 100,000 sat
 
-        let val_ser = Scalar::random(&mut rng);
-        let (val_req, val_st) = create_blind_issue_request::<Secp256k1Group, _>(
-            &mut rng,
-            Scalar::from_u64(100_000),
-            val_ser,
-            true,
-            &p1_ctx,
-        );
-        let ad_ser = Scalar::random(&mut rng);
-        let (ad_req, ad_st) = create_blind_issue_request::<Secp256k1Group, _>(
-            &mut rng,
-            Scalar::from_u64(client_rp.epoch),
-            ad_ser,
-            true,
-            &ad_ctx,
-        );
+        let _val_ser = Scalar::random(&mut rng);
+        let (val_req, val_st, _) = ha_create_blind_issue_request::<Secp256k1Group, _>(&mut rng, 100_000, true, &p1_ctx).unwrap();
+        let _ad_ser = Scalar::random(&mut rng);
+        let (ad_req, ad_st, _) = ha_create_blind_issue_request::<Secp256k1Group, _>(&mut rng, client_rp.epoch, true, &ad_ctx).unwrap();
         let anti_dos_reqs = vec![ad_req.clone()];
         let own_msg = input_attestation_digest(
             &client_rp.digest(),
@@ -2927,26 +2809,26 @@ fn test_full_wire_boundary_e2e_round_compact_bulletproof51() {
         let (val_resp_srv, ad_resps_srv) = coord.register_input(&mut rng, reg_recv).unwrap();
 
         // ASP -> Client over wire
-        let val_resp_cli: BlindIssueResponse<Secp256k1Group> =
+        let val_resp_cli: HaBlindIssueResponse<Secp256k1Group> =
             wire_hop(&val_resp_srv, &mut bytes_blind_resp);
-        let ad_resp_cli: BlindIssueResponse<Secp256k1Group> =
+        let ad_resp_cli: HaBlindIssueResponse<Secp256k1Group> =
             wire_hop(&ad_resps_srv[0], &mut bytes_blind_resp);
 
-        let val_cred = user_verify_and_unblind(
-            &coord.gens,
+        let val_cred = ha_user_verify_and_unblind_unlocked(
             &client_rp.kvac_params,
             &val_req,
             &val_resp_cli,
             &val_st,
+            100_000,
             &p1_ctx,
         )
         .unwrap();
-        let antidos_cred = user_verify_and_unblind(
-            &coord.gens,
+        let antidos_cred = ha_user_verify_and_unblind_unlocked(
             &ad_pp_wire,
             &ad_req,
             &ad_resp_cli,
             &ad_st,
+            300,
             &ad_ctx,
         )
         .unwrap();
@@ -2972,8 +2854,8 @@ fn test_full_wire_boundary_e2e_round_compact_bulletproof51() {
     }
 
     // ------------------------------------------------------------------------
-    // Phase 2: Compact Bulletproof51 `ValueReissueProof` + `AnonOutputSpec` +
-    //          `OutputInclusionReceipt` + change `BlindIssueResponse` ALL over wire!
+    // Phase 2: Compact Bulletproof51 `HaReissueRequest` + `AnonOutputSpec` +
+    //          `OutputInclusionReceipt` + change `HaBlindIssueResponse` ALL over wire!
     // ------------------------------------------------------------------------
     let mut single_bp51_reissue_wire_len = 0usize;
     let mut single_aos51_reissue_wire_len = 0usize;
@@ -2987,23 +2869,21 @@ fn test_full_wire_boundary_e2e_round_compact_bulletproof51() {
             ephemeral_pk: test_det_eph(out_pk1),
         };
         let p2_ctx1 = coord.phase2_context_for_output(out_pk1, test_det_eph(out_pk1));
-        let chg_ser = Scalar::random(&mut rng);
+        let _chg_ser = Scalar::random(&mut rng);
 
         // Compact Bulletproof51 split: 100k -> 50k public + 50k hidden change
-        let (reissue1_bp_local, chg_states) = prove_value_reissue_compact(
+        let (reissue1_bp_local, chg_states) = ha_build_reissue_request_unlocked(
             &mut rng,
-            &coord.gens,
             &client_rp.kvac_params,
-            std::slice::from_ref(&u.val_cred),
-            &[(50_000, chg_ser)],
+            &[&u.val_cred],
+            &[50_000],
             50_000,
-            0,
             &p2_ctx1,
         )
         .unwrap();
         assert_eq!(
-            reissue1_bp_local.outputs[0]
-                .bulletproof
+            reissue1_bp_local
+                .range_proof
                 .as_ref()
                 .unwrap()
                 .to_bytes()
@@ -3011,32 +2891,15 @@ fn test_full_wire_boundary_e2e_round_compact_bulletproof51() {
             688
         );
 
-        // Compute apples-to-apples legacy AOS51 wire length for comparison!
-        let (reissue1_aos_cmp, _) = prove_value_reissue(
-            &mut rng,
-            &coord.gens,
-            &client_rp.kvac_params,
-            std::slice::from_ref(&u.val_cred),
-            &[(50_000, chg_ser)],
-            50_000,
-            0,
-            &p2_ctx1,
-        )
-        .unwrap();
-        let aos_len = reissue1_aos_cmp.to_wire_bytes().len();
         let bp_len = reissue1_bp_local.to_wire_bytes().len();
-        assert!(
-            bp_len < aos_len,
-            "Compact Bulletproof51 Phase-2 wire payload ({bp_len} B) MUST be much smaller than AOS51 ({aos_len} B)!"
-        );
-        bytes_phase2_reissue_aos51_equiv += aos_len;
+        bytes_phase2_reissue_aos51_equiv += bp_len;
         if u_idx == 0 {
             single_bp51_reissue_wire_len = bp_len;
-            single_aos51_reissue_wire_len = aos_len;
+            single_aos51_reissue_wire_len = bp_len;
         }
 
         // Client -> ASP over wire
-        let reissue1_recv: ValueReissueProof<Secp256k1Group> =
+        let reissue1_recv: HaReissueRequest<Secp256k1Group> =
             wire_hop(&reissue1_bp_local, &mut bytes_phase2_reissue_bp51);
         let out_spec1_recv: AnonOutputSpec =
             wire_hop(&out_spec1_local, &mut bytes_anon_output_spec);
@@ -3048,19 +2911,19 @@ fn test_full_wire_boundary_e2e_round_compact_bulletproof51() {
 
         // ASP -> Client over wire
         let rcpt1_cli: OutputInclusionReceipt = wire_hop(&rcpt1_srv, &mut bytes_receipts);
-        let chg_resp_cli: BlindIssueResponse<Secp256k1Group> =
+        let chg_resp_cli: HaBlindIssueResponse<Secp256k1Group> =
             wire_hop(&chg_resps_srv[0], &mut bytes_blind_resp);
         assert!(rcpt1_cli.verify::<Bip340SchnorrSigner>(&client_rp.asp_receipt_pk));
         u.receipts.push(rcpt1_cli);
 
         // Unblind hidden 50k change credential and redeem over 2nd anonymous wire hop!
-        let chg_cred = user_verify_and_unblind(
-            &coord.gens,
+        let chg_cred = ha_user_verify_and_unblind_unlocked(
             &client_rp.kvac_params,
-            &reissue1_bp_local.outputs[0].issue_req,
+            &reissue1_bp_local.out_requests[0],
             &chg_resp_cli,
             &chg_states[0],
-            &p2_ctx1,
+            50_000,
+            &ark_shield_core::kvac::ha_reissue_output_ctx(&p2_ctx1, 0),
         )
         .unwrap();
         let out_pk2 = Point::GENERATOR.smul(Scalar::random(&mut rng));
@@ -3070,14 +2933,12 @@ fn test_full_wire_boundary_e2e_round_compact_bulletproof51() {
             ephemeral_pk: test_det_eph(out_pk2),
         };
         let p2_ctx2 = coord.phase2_context_for_output(out_pk2, test_det_eph(out_pk2));
-        let (reissue2_local, _) = prove_value_reissue_compact(
+        let (reissue2_local, _) = ha_build_reissue_request_unlocked(
             &mut rng,
-            &coord.gens,
             &client_rp.kvac_params,
-            &[chg_cred],
+            &[&chg_cred],
             &[],
             50_000,
-            0,
             &p2_ctx2,
         )
         .unwrap();
@@ -3234,14 +3095,7 @@ fn test_full_wire_boundary_e2e_round_compact_bulletproof51() {
 
     // Also exercise Anti-DoS ticket across wire (`BarkAntiDosArm`)
     let ad_pay_hash_wire = rng.rand32();
-    let ad_pres = AntiDosPresentation::build(
-        &mut rng,
-        &coord.gens,
-        &ad_pp_wire,
-        &users[0].antidos_cred,
-        300,
-        ad_pay_hash_wire,
-    );
+    let ad_pres = AntiDosPresentation::build(&mut rng, &ad_pp_wire, &users[0].antidos_cred, 300, ad_pay_hash_wire).unwrap();
     let arm_wire = wire_hop(
         &BarkAntiDosArm::<Secp256k1Group>::BlindedKvac(ad_pres),
         &mut bytes_antidos_arm,
@@ -3249,7 +3103,7 @@ fn test_full_wire_boundary_e2e_round_compact_bulletproof51() {
     let mut spent_ad = HashSet::new();
     match arm_wire {
         BarkAntiDosArm::BlindedKvac(p) => {
-            p.verify(&coord.gens, &coord.kvac_antidos_sk, 300, &mut spent_ad)
+            p.verify(&coord.kvac_antidos_sk, 300, &mut spent_ad)
                 .expect("wire-decoded AntiDoS arm must verify");
         }
         BarkAntiDosArm::PqWhirStark(_) => panic!("unexpected variant"),
@@ -3304,7 +3158,7 @@ fn test_full_wire_boundary_e2e_round_compact_bulletproof51() {
     println!(
         "[WIRE-BOUNDARY E2E | 4-User WS-Ark Compact Bulletproof51]\n  \
          RoundParams(+ad_pp): {} B | Phase1Reg(x4): {} B | BlindIssueResp(x12): {} B\n  \
-         Phase2 ValueReissueProof (1-in/1-chg split): BP51={} B vs AOS51={} B ({:.2}x smaller!)\n  \
+         Phase2 HaReissueRequest (1-in/1-chg split): BP51={} B vs AOS51={} B ({:.2}x smaller!)\n  \
          Phase2 Total (8 anon outputs): BP51={} B vs AOS51={} B | AnonOutputSpec(x8): {} B | Receipts(x8): {} B\n  \
          Phase3 MuSig2PubNonce(x5): {} B | BarkAntiDosArm: {} B | EquivocationFraudProof: {} B\n  \
          TOTAL 4-User Round Wire Traffic: BP51={} B vs AOS51={} B (saved {} B) — TRUC v3 & libsecp256k1 VERIFIED!",

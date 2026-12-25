@@ -22,8 +22,8 @@ use zeroize::Zeroize;
 
 use crate::group_trait::{CurvePoint, PrimeGroup, PrimeScalar};
 use crate::kvac::{
-    issuer_blind_issue, verify_value_reissue, BlindIssueRequest, BlindIssueResponse,
-    IssuerPublicParams, IssuerSecretKey, KvacGens, RangeProofMode, ValueReissueProof,
+    ha_issuer_blind_issue_unlocked, ha_verify_reissue_unlocked, HaBlindIssueRequest,
+    HaBlindIssueResponse, HaIssuerPublicParams, HaIssuerSecretKey, HaReissueRequest, KvacGens,
 };
 pub use crate::ptlc::sign_bip340;
 use crate::ptlc::{
@@ -191,7 +191,7 @@ impl RefreshFees {
 /// Hard cap on anonymous Anti-DoS ticket requests per Phase-1 input registration.
 pub const MAX_ANTIDOS_TICKETS_PER_INPUT: usize = 4;
 
-fn append_blind_req_binding<G: PrimeGroup>(buf: &mut Vec<u8>, req: &BlindIssueRequest<G>) {
+fn append_blind_req_binding<G: PrimeGroup>(buf: &mut Vec<u8>, req: &HaBlindIssueRequest<G>) {
     buf.extend_from_slice(&req.user_pk.to_compressed_vec());
     buf.extend_from_slice(&req.ct1.c1.to_compressed_vec());
     buf.extend_from_slice(&req.ct1.c2.to_compressed_vec());
@@ -216,8 +216,8 @@ pub fn input_attestation_digest<G: PrimeGroup>(
     input_exit_delta: u16,
     remaining_blocks: u32,
     cosigner_pk: Point,
-    value_cred_req: &BlindIssueRequest<G>,
-    anti_dos_reqs: &[BlindIssueRequest<G>],
+    value_cred_req: &HaBlindIssueRequest<G>,
+    anti_dos_reqs: &[HaBlindIssueRequest<G>],
 ) -> [u8; 32] {
     let mut val_req_buf = Vec::with_capacity(5 * G::Point::COMPRESSED_LEN);
     append_blind_req_binding(&mut val_req_buf, value_cred_req);
@@ -280,7 +280,7 @@ pub enum RoundPhase {
 /// - Parameterized `vtxo_exit_delta` (CSV unilateral exit delta for new round VTXOs),
 /// - Committed cohort-wide `wakeup_prefix_bits ∈ {6, 8, 10, 12}` (eliminating untrusted
 ///   `active_users` partitioning oracles!),
-/// - Mandatory homogeneous `range_proof_mode` (preventing rogue Anti-DoS issuer keys and mode partitioning!).
+/// - Unified `HA-KVAC` public params (`HaIssuerPublicParams<G>`, `AggregatedBulletproof51` sole range proof).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RoundParams<G: PrimeGroup> {
     pub round_id: u64,
@@ -294,9 +294,8 @@ pub struct RoundParams<G: PrimeGroup> {
     pub wakeup_prefix_bits: u8,
     pub min_anon_set: usize,
     pub lock_mode: LockMode,
-    pub range_proof_mode: RangeProofMode,
-    pub kvac_params: IssuerPublicParams<G>,
-    pub antidos_kvac_params: IssuerPublicParams<G>,
+    pub kvac_params: HaIssuerPublicParams<G>,
+    pub antidos_kvac_params: HaIssuerPublicParams<G>,
     pub signer_scheme: &'static str,
     pub asp_receipt_pk: Vec<u8>,
     pub asp_sig: Vec<u8>,
@@ -308,20 +307,14 @@ impl<G: PrimeGroup> RoundParams<G> {
             LockMode::PtlcAdaptor => 1u8,
             LockMode::PureHashHtlc => 2u8,
         }];
-        let rp_mode_byte = [match self.range_proof_mode {
-            RangeProofMode::Aos51 => 1u8,
-            RangeProofMode::Bulletproof51 => 2u8,
-            RangeProofMode::AggregatedBulletproof51 => 3u8,
-        }];
         tagged_hash(
-            "BarkShield/WS-Ark/RoundParams/v5",
+            "BarkShield/WS-Ark/RoundParams/v6",
             &[
                 &(G::NAME.len() as u32).to_be_bytes(),
                 G::NAME.as_bytes(),
                 &(self.signer_scheme.len() as u32).to_be_bytes(),
                 self.signer_scheme.as_bytes(),
                 &mode_byte,
-                &rp_mode_byte,
                 &self.round_id.to_be_bytes(),
                 &self.attempt_seq.to_be_bytes(),
                 &self.epoch.to_be_bytes(),
@@ -362,8 +355,8 @@ pub struct Phase1InputRegistration<G: PrimeGroup> {
     pub owner_pk: Point,
     pub cosigner_pk: Point,
     pub ownership_sig: schnorr::Signature,
-    pub value_cred_req: BlindIssueRequest<G>,
-    pub anti_dos_reqs: Vec<BlindIssueRequest<G>>,
+    pub value_cred_req: HaBlindIssueRequest<G>,
+    pub anti_dos_reqs: Vec<HaBlindIssueRequest<G>>,
 }
 
 impl<G: PrimeGroup> Phase1InputRegistration<G> {
@@ -1169,7 +1162,7 @@ pub fn pubkey_vtxo_txout(
 }
 
 fn canonical_nullifier_set_key<G: PrimeGroup>(
-    reissue: &ValueReissueProof<G>,
+    reissue: &HaReissueRequest<G>,
 ) -> Result<Vec<u8>, &'static str> {
     if reissue.inputs.is_empty() {
         return Err("empty KVAC inputs");
@@ -1182,7 +1175,7 @@ fn canonical_nullifier_set_key<G: PrimeGroup>(
     nfs.sort_unstable();
     for w in nfs.windows(2) {
         if w[0] == w[1] {
-            return Err("duplicate nullifier in ValueReissueProof");
+            return Err("duplicate nullifier in HaReissueRequest");
         }
     }
     let total_bytes: usize = 4 + nfs.iter().map(|nf| 4 + nf.len()).sum::<usize>();
@@ -1195,31 +1188,32 @@ fn canonical_nullifier_set_key<G: PrimeGroup>(
     Ok(key)
 }
 
-fn reissue_outputs_fingerprint<G: PrimeGroup>(reissue: &ValueReissueProof<G>) -> [u8; 32] {
-    let mut buf = Vec::with_capacity(20 + reissue.outputs.len() * 6 * G::Point::COMPRESSED_LEN);
+fn reissue_outputs_fingerprint<G: PrimeGroup>(reissue: &HaReissueRequest<G>) -> [u8; 32] {
+    let mut buf = Vec::with_capacity(12 + reissue.out_requests.len() * 6 * G::Point::COMPRESSED_LEN);
     buf.extend_from_slice(&reissue.public_out_sats.to_be_bytes());
-    buf.extend_from_slice(&reissue.fee_sats.to_be_bytes());
-    buf.extend_from_slice(&(reissue.outputs.len() as u32).to_be_bytes());
-    for out in &reissue.outputs {
-        buf.extend_from_slice(&out.issue_req.user_pk.to_compressed_vec());
-        buf.extend_from_slice(&out.issue_req.ct1.c1.to_compressed_vec());
-        buf.extend_from_slice(&out.issue_req.ct1.c2.to_compressed_vec());
-        buf.extend_from_slice(&out.issue_req.ct2.c1.to_compressed_vec());
-        buf.extend_from_slice(&out.issue_req.ct2.c2.to_compressed_vec());
-        buf.extend_from_slice(&out.pedersen_out.to_compressed_vec());
+    buf.extend_from_slice(&(reissue.out_requests.len() as u32).to_be_bytes());
+    for (j, req) in reissue.out_requests.iter().enumerate() {
+        buf.extend_from_slice(&req.user_pk.to_compressed_vec());
+        buf.extend_from_slice(&req.ct1.c1.to_compressed_vec());
+        buf.extend_from_slice(&req.ct1.c2.to_compressed_vec());
+        buf.extend_from_slice(&req.ct2.c1.to_compressed_vec());
+        buf.extend_from_slice(&req.ct2.c2.to_compressed_vec());
+        buf.extend_from_slice(&reissue.out_commitments[j].to_compressed_vec());
     }
-    tagged_hash("BarkShield/WS-Ark/ReissueFp/v2", &[&buf])
+    tagged_hash("BarkShield/WS-Ark/ReissueFp/v3", &[&buf])
 }
 
-/// Complete Crypto-Agile `WS-Ark` Privacy Round Coordinator (`G` for off-chain KVAC, `S` for receipts!).
+/// Optional zero-`cosignerd` interactive `WS-Ark` Privacy Round Coordinator (`G` for unified
+/// unlocked `HA-KVAC`, `S` for receipts!). Prefer [`crate::oafe::OafeCoordinator`] for async
+/// zero-connector rounds.
 pub struct WsArkCoordinator<G: PrimeGroup, S: ReceiptSigner> {
     pub gens: KvacGens<G>,
     pub asp_l1_secret: Scalar,
     pub asp_l1_pk: Point,
     pub asp_l1_xonly: [u8; 32],
     pub receipt_signer: S,
-    pub kvac_value_sk: IssuerSecretKey<G>,
-    pub kvac_antidos_sk: IssuerSecretKey<G>,
+    pub kvac_value_sk: HaIssuerSecretKey<G>,
+    pub kvac_antidos_sk: HaIssuerSecretKey<G>,
     pub params: RoundParams<G>,
     pub refresh_fees: RefreshFees,
     pub phase: RoundPhase,
@@ -1235,8 +1229,8 @@ pub struct WsArkCoordinator<G: PrimeGroup, S: ReceiptSigner> {
     pub registered_inputs: Vec<Phase1InputRegistration<G>>,
     pub spent_value_nullifiers: HashSet<Vec<u8>>,
     pub phase2_receipts:
-        HashMap<Vec<u8>, ([u8; 32], OutputInclusionReceipt, Vec<BlindIssueResponse<G>>)>,
-    pub phase2_reissue_cache: HashMap<Vec<u8>, ([u8; 32], Vec<BlindIssueResponse<G>>)>,
+        HashMap<Vec<u8>, ([u8; 32], OutputInclusionReceipt, Vec<HaBlindIssueResponse<G>>)>,
+    pub phase2_reissue_cache: HashMap<Vec<u8>, ([u8; 32], Vec<HaBlindIssueResponse<G>>)>,
     pub registered_outputs: Vec<AnonOutputSpec>,
     pub total_net_input_sat: u64,
     pub total_registered_output_sat: u64,
@@ -1259,7 +1253,7 @@ impl<G: PrimeGroup, S: ReceiptSigner> Drop for WsArkCoordinator<G, S> {
 impl<G: PrimeGroup, S: ReceiptSigner> WsArkCoordinator<G, S> {
     /// Full parameterized fallible constructor committing `vtxo_exit_delta`, `wakeup_prefix_bits`,
     /// `RefreshFees` (`fee_per_input_sat`, `ppm_per_1000_blocks`), and epoch-scoped Anti-DoS KVAC
-    /// params inside signed `RoundParams/v5`.
+    /// params inside signed `RoundParams/v6`.
     #[allow(clippy::too_many_arguments)]
     pub fn try_new_full<R: RngCore>(
         rng: &mut R,
@@ -1273,10 +1267,9 @@ impl<G: PrimeGroup, S: ReceiptSigner> WsArkCoordinator<G, S> {
         wakeup_prefix_bits: u8,
         min_anon_set: usize,
         lock_mode: LockMode,
-        range_proof_mode: RangeProofMode,
         asp_l1_secret: Scalar,
         mut receipt_signer: S,
-        kvac_antidos_sk: IssuerSecretKey<G>,
+        kvac_antidos_sk: HaIssuerSecretKey<G>,
         banned_vtxos: HashSet<[u8; 32]>,
     ) -> Result<Self, &'static str> {
         if vtxo_exit_delta == 0 {
@@ -1287,7 +1280,7 @@ impl<G: PrimeGroup, S: ReceiptSigner> WsArkCoordinator<G, S> {
         }
         let gens = KvacGens::<G>::standard();
         let (_, asp_l1_pk, asp_l1_xonly, _) = normalize_even_y(asp_l1_secret)?;
-        let kvac_value_sk = IssuerSecretKey::<G>::random(rng);
+        let kvac_value_sk = HaIssuerSecretKey::<G>::random(rng);
         let kvac_params = kvac_value_sk.public_params(&gens);
         let antidos_kvac_params = kvac_antidos_sk.public_params(&gens);
 
@@ -1303,7 +1296,6 @@ impl<G: PrimeGroup, S: ReceiptSigner> WsArkCoordinator<G, S> {
             wakeup_prefix_bits,
             min_anon_set,
             lock_mode,
-            range_proof_mode,
             kvac_params,
             antidos_kvac_params,
             signer_scheme: receipt_signer.scheme_id(),
@@ -1354,10 +1346,9 @@ impl<G: PrimeGroup, S: ReceiptSigner> WsArkCoordinator<G, S> {
         expiry_height: u32,
         min_anon_set: usize,
         lock_mode: LockMode,
-        range_proof_mode: RangeProofMode,
         asp_l1_secret: Scalar,
         receipt_signer: S,
-        kvac_antidos_sk: IssuerSecretKey<G>,
+        kvac_antidos_sk: HaIssuerSecretKey<G>,
         banned_vtxos: HashSet<[u8; 32]>,
     ) -> Result<Self, &'static str> {
         Self::try_new_full(
@@ -1372,7 +1363,6 @@ impl<G: PrimeGroup, S: ReceiptSigner> WsArkCoordinator<G, S> {
             DEFAULT_WAKEUP_PREFIX_BITS,
             min_anon_set,
             lock_mode,
-            range_proof_mode,
             asp_l1_secret,
             receipt_signer,
             kvac_antidos_sk,
@@ -1381,7 +1371,7 @@ impl<G: PrimeGroup, S: ReceiptSigner> WsArkCoordinator<G, S> {
     }
 
     /// Construct a round coordinator with an explicit epoch-scoped Anti-DoS issuer secret key
-    /// and homogeneous [`RangeProofMode`] committed inside signed [`RoundParams<G>`].
+    /// committed inside signed [`RoundParams<G>`].
     #[allow(clippy::too_many_arguments)]
     pub fn new_with_antidos_key<R: RngCore>(
         rng: &mut R,
@@ -1393,10 +1383,9 @@ impl<G: PrimeGroup, S: ReceiptSigner> WsArkCoordinator<G, S> {
         expiry_height: u32,
         min_anon_set: usize,
         lock_mode: LockMode,
-        range_proof_mode: RangeProofMode,
         asp_l1_secret: Scalar,
         receipt_signer: S,
-        kvac_antidos_sk: IssuerSecretKey<G>,
+        kvac_antidos_sk: HaIssuerSecretKey<G>,
         banned_vtxos: HashSet<[u8; 32]>,
     ) -> Self {
         Self::try_new_with_antidos_key(
@@ -1409,7 +1398,6 @@ impl<G: PrimeGroup, S: ReceiptSigner> WsArkCoordinator<G, S> {
             expiry_height,
             min_anon_set,
             lock_mode,
-            range_proof_mode,
             asp_l1_secret,
             receipt_signer,
             kvac_antidos_sk,
@@ -1457,7 +1445,7 @@ impl<G: PrimeGroup, S: ReceiptSigner> WsArkCoordinator<G, S> {
         receipt_signer: S,
         banned_vtxos: HashSet<[u8; 32]>,
     ) -> Self {
-        let kvac_antidos_sk = IssuerSecretKey::<G>::random(rng);
+        let kvac_antidos_sk = HaIssuerSecretKey::<G>::random(rng);
         let antidos_epoch = epoch.max(1);
         Self::new_with_antidos_key(
             rng,
@@ -1469,7 +1457,6 @@ impl<G: PrimeGroup, S: ReceiptSigner> WsArkCoordinator<G, S> {
             expiry_height,
             min_anon_set,
             lock_mode,
-            RangeProofMode::Bulletproof51,
             asp_l1_secret,
             receipt_signer,
             kvac_antidos_sk,
@@ -1550,7 +1537,7 @@ impl<G: PrimeGroup, S: ReceiptSigner> WsArkCoordinator<G, S> {
         &mut self,
         rng: &mut R,
         reg: Phase1InputRegistration<G>,
-    ) -> Result<(BlindIssueResponse<G>, Vec<BlindIssueResponse<G>>), &'static str> {
+    ) -> Result<(HaBlindIssueResponse<G>, Vec<HaBlindIssueResponse<G>>), &'static str> {
         if self.phase != RoundPhase::CollectingInputs {
             return Err("Phase-1 input registration is closed (strict Phase-1 -> Phase-2 barrier)");
         }
@@ -1623,9 +1610,8 @@ impl<G: PrimeGroup, S: ReceiptSigner> WsArkCoordinator<G, S> {
             return Err("KVAC request revealed amount does not match net input value");
         }
 
-        let val_resp = issuer_blind_issue(
+        let val_resp = ha_issuer_blind_issue_unlocked(
             rng,
-            &self.gens,
             &self.kvac_value_sk,
             &reg.value_cred_req,
             &self.phase1_context(),
@@ -1637,7 +1623,7 @@ impl<G: PrimeGroup, S: ReceiptSigner> WsArkCoordinator<G, S> {
             if ad_req.revealed_m1 != Some(G::Scalar::from_u64(self.params.antidos_epoch)) {
                 return Err("anti-DoS ticket request epoch mismatch");
             }
-            let r = issuer_blind_issue(rng, &self.gens, &self.kvac_antidos_sk, ad_req, &ad_ctx)?;
+            let r = ha_issuer_blind_issue_unlocked(rng, &self.kvac_antidos_sk, ad_req, &ad_ctx)?;
             ad_resps.push(r);
         }
 
@@ -1650,18 +1636,17 @@ impl<G: PrimeGroup, S: ReceiptSigner> WsArkCoordinator<G, S> {
     ///
     /// Security invariants enforced:
     /// - Strict Phase-1 -> Phase-2 barrier (auto-closes Phase 1 iff `>= min_anon_set`).
-    /// - `reissue.fee_sats == 0` (eliminates plaintext residual fingerprinting!).
+    /// - Structurally zero Phase-2 fee (`HaReissueRequest` has no `fee_sats` field).
     /// - `reissue.public_out_sats >= P2TR_DUST_SAT` (NEVER signs a receipt for `amount_sat == 0`,
     ///   eliminating false `EquivocationFraudProof` framing of an honest ASP!).
-    /// - Range-proof mode MUST match `self.params.range_proof_mode` (no mode-based anonymity-set
-    ///   partitioning!).
+    /// - `AggregatedBulletproof51` is the sole range proof (zero mode partitioning!).
     pub fn register_anonymous_output<R: RngCore>(
         &mut self,
         rng: &mut R,
-        reissue: &ValueReissueProof<G>,
+        reissue: &HaReissueRequest<G>,
         output_pubkey: Point,
         ephemeral_pk: Point,
-    ) -> Result<(OutputInclusionReceipt, Vec<BlindIssueResponse<G>>), &'static str> {
+    ) -> Result<(OutputInclusionReceipt, Vec<HaBlindIssueResponse<G>>), &'static str> {
         self.ensure_phase2_open()?;
 
         if output_pubkey.is_identity()
@@ -1679,26 +1664,16 @@ impl<G: PrimeGroup, S: ReceiptSigner> WsArkCoordinator<G, S> {
         if reissue.inputs.is_empty() {
             return Err("empty KVAC inputs");
         }
-        if reissue.fee_sats != 0 {
-            return Err("Phase-2 reissue.fee_sats must be 0 (prevents residual fee fingerprinting)");
-        }
         if reissue.public_out_sats < P2TR_DUST_SAT {
             return Err(
                 "public output must be >= P2TR_DUST_SAT (use reissue_credentials_only for 0-sat credential splits)",
             );
         }
-        if let Some(mode) = reissue.detected_range_proof_mode()? {
-            if mode != self.params.range_proof_mode {
-                return Err(
-                    "Phase-2 range proof mode mismatch against RoundParams.range_proof_mode",
-                );
-            }
-        }
 
-        // ALWAYS verify `ValueReissueProof` bound to `(output_pubkey, ephemeral_pk)` (defeats
+        // ALWAYS verify `HaReissueRequest` bound to `(output_pubkey, ephemeral_pk)` (defeats
         // Tor-exit output hijacking, ephemeral hint substitution, AND receipt scraping!).
         let ctx = self.phase2_context_for_output(output_pubkey, ephemeral_pk);
-        verify_value_reissue(&self.gens, &self.kvac_value_sk, reissue, &ctx)?;
+        ha_verify_reissue_unlocked(&self.kvac_value_sk, reissue, &ctx)?;
 
         let nf_set_key = canonical_nullifier_set_key(reissue)?;
         let fp = reissue_outputs_fingerprint(reissue);
@@ -1761,15 +1736,10 @@ impl<G: PrimeGroup, S: ReceiptSigner> WsArkCoordinator<G, S> {
             return Err("registered outputs exceed total round inputs");
         }
 
-        let mut change_resps = Vec::with_capacity(reissue.outputs.len());
-        for out in &reissue.outputs {
-            let resp = issuer_blind_issue(
-                rng,
-                &self.gens,
-                &self.kvac_value_sk,
-                &out.issue_req,
-                &ctx,
-            )?;
+        let mut change_resps = Vec::with_capacity(reissue.out_requests.len());
+        for (j, out_req) in reissue.out_requests.iter().enumerate() {
+            let out_ctx = crate::kvac::ha_reissue_output_ctx(&ctx, j);
+            let resp = ha_issuer_blind_issue_unlocked(rng, &self.kvac_value_sk, out_req, &out_ctx)?;
             change_resps.push(resp);
         }
 
@@ -1803,15 +1773,15 @@ impl<G: PrimeGroup, S: ReceiptSigner> WsArkCoordinator<G, S> {
         Ok((receipt, change_resps))
     }
 
-    /// Pure hidden-credential split/merge reissuance (`public_out_sats == 0`, `fee_sats == 0`).
+    /// Pure hidden-credential split/merge reissuance (`public_out_sats == 0`).
     ///
-    /// Returns ONLY `Vec<BlindIssueResponse<G>>` — NEVER signs or returns an
+    /// Returns ONLY `Vec<HaBlindIssueResponse<G>>` — NEVER signs or returns an
     /// `OutputInclusionReceipt` and NEVER adds a 0-sat output to the VTXO tree!
     pub fn reissue_credentials_only<R: RngCore>(
         &mut self,
         rng: &mut R,
-        reissue: &ValueReissueProof<G>,
-    ) -> Result<Vec<BlindIssueResponse<G>>, &'static str> {
+        reissue: &HaReissueRequest<G>,
+    ) -> Result<Vec<HaBlindIssueResponse<G>>, &'static str> {
         self.ensure_phase2_open()?;
 
         if reissue.inputs.is_empty() {
@@ -1820,23 +1790,12 @@ impl<G: PrimeGroup, S: ReceiptSigner> WsArkCoordinator<G, S> {
         if reissue.public_out_sats != 0 {
             return Err("reissue_credentials_only requires public_out_sats == 0");
         }
-        if reissue.fee_sats != 0 {
-            return Err("Phase-2 reissue.fee_sats must be 0");
-        }
-        if reissue.outputs.is_empty() {
+        if reissue.out_requests.is_empty() {
             return Err("reissue_credentials_only requires at least one hidden output credential");
-        }
-        match reissue.detected_range_proof_mode()? {
-            Some(mode) if mode == self.params.range_proof_mode => {}
-            _ => {
-                return Err(
-                    "Phase-2 range proof mode mismatch against RoundParams.range_proof_mode",
-                );
-            }
         }
 
         let ctx = self.phase2_context();
-        verify_value_reissue(&self.gens, &self.kvac_value_sk, reissue, &ctx)?;
+        ha_verify_reissue_unlocked(&self.kvac_value_sk, reissue, &ctx)?;
 
         let nf_set_key = canonical_nullifier_set_key(reissue)?;
         let fp = reissue_outputs_fingerprint(reissue);
@@ -1856,15 +1815,10 @@ impl<G: PrimeGroup, S: ReceiptSigner> WsArkCoordinator<G, S> {
             }
         }
 
-        let mut resps = Vec::with_capacity(reissue.outputs.len());
-        for out in &reissue.outputs {
-            let resp = issuer_blind_issue(
-                rng,
-                &self.gens,
-                &self.kvac_value_sk,
-                &out.issue_req,
-                &ctx,
-            )?;
+        let mut resps = Vec::with_capacity(reissue.out_requests.len());
+        for (j, out_req) in reissue.out_requests.iter().enumerate() {
+            let out_ctx = crate::kvac::ha_reissue_output_ctx(&ctx, j);
+            let resp = ha_issuer_blind_issue_unlocked(rng, &self.kvac_value_sk, out_req, &out_ctx)?;
             resps.push(resp);
         }
 
@@ -2761,7 +2715,7 @@ impl<G: PrimeGroup, S: ReceiptSigner> WsArkCoordinator<G, S> {
             .attempt_seq
             .checked_add(1)
             .ok_or("RoundParams attempt_seq overflow")?;
-        let new_kvac_value_sk = IssuerSecretKey::<G>::random(rng);
+        let new_kvac_value_sk = HaIssuerSecretKey::<G>::random(rng);
         let new_kvac_params = new_kvac_value_sk.public_params(&self.gens);
 
         let mut new_params = RoundParams {
@@ -2776,7 +2730,6 @@ impl<G: PrimeGroup, S: ReceiptSigner> WsArkCoordinator<G, S> {
             wakeup_prefix_bits: self.params.wakeup_prefix_bits,
             min_anon_set: self.params.min_anon_set,
             lock_mode: self.params.lock_mode,
-            range_proof_mode: self.params.range_proof_mode,
             kvac_params: new_kvac_params,
             antidos_kvac_params: self.params.antidos_kvac_params,
             signer_scheme: self.receipt_signer.scheme_id(),

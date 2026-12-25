@@ -195,7 +195,7 @@ def BARK_SHIELD_PROTOCOL_ID : String := "BarkShield/v1"
 
 /-- Normative Bark-Shield domain-separation tags synced 1-to-1 with every live
     `"BarkShield/..."` literal in `rust/ark-shield-core/src/` (plus `BARK_SHIELD_PROTOCOL_ID =
-    "BarkShield/v1"`, totaling 60 distinct tags). Verified automatically in `scripts/verify_all.sh`
+    "BarkShield/v1"`, totaling 53 distinct tags). Verified automatically in `scripts/verify_all.sh`
     Step 5 and CI. -/
 def barkShieldDomainTags : List String :=
   [ "BarkShield/Adaptor/Challenge/v2",
@@ -206,23 +206,18 @@ def barkShieldDomainTags : List String :=
     "BarkShield/BP51/Transcript/Challenge/v2",
     "BarkShield/BP51/Transcript/Init/v2",
     "BarkShield/BP51/Transcript/Ratchet/v2",
-    "BarkShield/KVAC/Balance/v3",
-    "BarkShield/KVAC/BlindReq/v2",
     "BarkShield/KVAC/H/v1",
     "BarkShield/KVAC/H_nf/v1",
-    "BarkShield/KVAC/HonestIssue/v3",
-    "BarkShield/KVAC/OutEq/v2",
-    "BarkShield/KVAC/Show/v2",
     "BarkShield/LN/AntiDoS/v1",
     "BarkShield/MuSig2Adaptor/noncecoef/v1",
     "BarkShield/OAFE/BatchId/v1",
     "BarkShield/OAFE/BlindReq/v1",
-    "BarkShield/OAFE/HonestIssue/v1",
+    "BarkShield/OAFE/HonestIssue/v2",
     "BarkShield/OAFE/MergeWeight/v1",
-    "BarkShield/OAFE/Reissue/Bal/v1",
+    "BarkShield/OAFE/Reissue/Bal/v2",
     "BarkShield/OAFE/Reissue/Ct1PedBind/v1",
-    "BarkShield/OAFE/ShowDirect/v1",
-    "BarkShield/OAFE/ShowHidden/v1",
+    "BarkShield/OAFE/ShowDirect/v2",
+    "BarkShield/OAFE/ShowHidden/v2",
     "BarkShield/P521Adaptor/Packed66/v1",
     "BarkShield/P521Schnorr/Packed66/v2",
     "BarkShield/PQ/AntiDoS/v1",
@@ -232,8 +227,6 @@ def barkShieldDomainTags : List String :=
     "BarkShield/PQ/Node/IV/v2",
     "BarkShield/PQ/Ser/IV/v2",
     "BarkShield/PQ/VoucherStmt/v1",
-    "BarkShield/Range51/AOS/v2/0",
-    "BarkShield/Range51/AOS/v2/1",
     "BarkShield/SHRINCS/CombinedPK/v2",
     "BarkShield/SHRINCS/FORS/Idx/v2",
     "BarkShield/SHRINCS/FORS/Node/v3",
@@ -254,8 +247,8 @@ def barkShieldDomainTags : List String :=
     "BarkShield/WS-Ark/InputAttest/v4",
     "BarkShield/WS-Ark/OutputReceipt/v3",
     "BarkShield/WS-Ark/Proposal/v4",
-    "BarkShield/WS-Ark/ReissueFp/v2",
-    "BarkShield/WS-Ark/RoundParams/v5",
+    "BarkShield/WS-Ark/ReissueFp/v3",
+    "BarkShield/WS-Ark/RoundParams/v6",
     "BarkShield/WakeupBucket/v1" ]
 
 /-- Decidable pairwise-distinctness check on a list of strings. -/
@@ -264,7 +257,7 @@ def listNoDup : List String → Bool
   | x :: xs => !(xs.contains x) && listNoDup xs
 
 /-- **Kernel-Verified Domain-Tag Distinctness:**
-    All 59 normative Bark-Shield domain-separation tags (60 including `BARK_SHIELD_PROTOCOL_ID`)
+    All 52 normative Bark-Shield domain-separation tags (53 including `BARK_SHIELD_PROTOCOL_ID`)
     are pairwise distinct (0 axioms!). -/
 theorem barkShield_domain_registry_pairwise_distinct :
     listNoDup (BARK_SHIELD_PROTOCOL_ID :: barkShieldDomainTags) = true := by

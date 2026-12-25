@@ -211,4 +211,17 @@ theorem oafe_p521_agm_unforgeability_raw {Q : Nat}
       y_iss k_star = scalarInv (f.v_v k_star) * (t_star - f.t_g)) :=
   HaKvac.ha_kvac_agm_unforgeability_from_poly_identity f hDistinct hId k_star hNZ
 
+/--
+  **Theorem (`oafe_equivocation_fraud_proof_sound`):**
+  An honest ASP whose published OAFE proposal includes every receipted output
+  (`∀ o ∈ receipted, o ∈ proposal_outputs`) cannot be framed by a valid
+  `EquivocationFraudProof` witnessing an omitted receipted output.
+-/
+theorem oafe_equivocation_fraud_proof_sound
+    {Out : Type} (receipted proposalOutputs : List Out)
+    (hComplete : ∀ o, o ∈ receipted → o ∈ proposalOutputs) :
+    ¬ ∃ o, o ∈ receipted ∧ o ∉ proposalOutputs := by
+  rintro ⟨o, hR, hNotP⟩
+  exact hNotP (hComplete o hR)
+
 end ArkPrivacy.Oafe.RoundSafety

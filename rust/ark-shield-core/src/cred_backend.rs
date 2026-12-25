@@ -14,8 +14,9 @@ use rand::RngCore;
 
 use crate::group_trait::{CurvePoint, PrimeGroup, PrimeScalar};
 use crate::kvac::{
-    issuer_blind_issue, verify_value_reissue, AntiDosPresentation, BlindIssueRequest,
-    BlindIssueResponse, IssuerPublicParams, IssuerSecretKey, KvacGens, ValueReissueProof,
+    ha_issuer_blind_issue_unlocked, ha_verify_reissue_unlocked, AntiDosPresentation,
+    HaBlindIssueRequest, HaBlindIssueResponse, HaIssuerPublicParams, HaIssuerSecretKey,
+    HaReissueRequest, KvacGens,
 };
 #[cfg(feature = "pq-research")]
 use crate::secp_group::tagged_hash;
@@ -62,8 +63,8 @@ pub trait AnonCredentialBackend {
 
 pub struct CmzKvacBackend<G: PrimeGroup> {
     pub gens: KvacGens<G>,
-    pub value_sk: IssuerSecretKey<G>,
-    pub antidos_sk: IssuerSecretKey<G>,
+    pub value_sk: HaIssuerSecretKey<G>,
+    pub antidos_sk: HaIssuerSecretKey<G>,
     pub spent_value_nfs: HashSet<Vec<u8>>,
     pub spent_antidos_nfs: HashSet<Vec<u8>>,
 }
@@ -72,40 +73,40 @@ impl<G: PrimeGroup> CmzKvacBackend<G> {
     pub fn new<R: RngCore>(rng: &mut R) -> Self {
         Self {
             gens: KvacGens::<G>::standard(),
-            value_sk: IssuerSecretKey::<G>::random(rng),
-            antidos_sk: IssuerSecretKey::<G>::random(rng),
+            value_sk: HaIssuerSecretKey::<G>::random(rng),
+            antidos_sk: HaIssuerSecretKey::<G>::random(rng),
             spent_value_nfs: HashSet::new(),
             spent_antidos_nfs: HashSet::new(),
         }
     }
 
-    pub fn value_public_params(&self) -> IssuerPublicParams<G> {
+    pub fn value_public_params(&self) -> HaIssuerPublicParams<G> {
         self.value_sk.public_params(&self.gens)
     }
 
-    pub fn antidos_public_params(&self) -> IssuerPublicParams<G> {
+    pub fn antidos_public_params(&self) -> HaIssuerPublicParams<G> {
         self.antidos_sk.public_params(&self.gens)
     }
 
     pub fn issue_antidos_ticket<R: RngCore>(
         &mut self,
         rng: &mut R,
-        req: &BlindIssueRequest<G>,
+        req: &HaBlindIssueRequest<G>,
         expected_epoch: u64,
         context: &[u8],
-    ) -> Result<BlindIssueResponse<G>, &'static str> {
+    ) -> Result<HaBlindIssueResponse<G>, &'static str> {
         if req.revealed_m1 != Some(G::Scalar::from_u64(expected_epoch)) {
             return Err("anti-DoS epoch mismatch");
         }
-        issuer_blind_issue(rng, &self.gens, &self.antidos_sk, req, context)
+        ha_issuer_blind_issue_unlocked(rng, &self.antidos_sk, req, context)
     }
 }
 
 impl<G: PrimeGroup> AnonCredentialBackend for CmzKvacBackend<G> {
-    type PublicParams = IssuerPublicParams<G>;
-    type IssueReq = BlindIssueRequest<G>;
-    type IssueResp = BlindIssueResponse<G>;
-    type ValueSpendProof = ValueReissueProof<G>;
+    type PublicParams = HaIssuerPublicParams<G>;
+    type IssueReq = HaBlindIssueRequest<G>;
+    type IssueResp = HaBlindIssueResponse<G>;
+    type ValueSpendProof = HaReissueRequest<G>;
     type AntiDosProof = AntiDosPresentation<G>;
 
     fn backend_name(&self) -> &'static str {
@@ -129,7 +130,7 @@ impl<G: PrimeGroup> AnonCredentialBackend for CmzKvacBackend<G> {
         if req.revealed_m1 != Some(G::Scalar::from_u64(expected_value_sat)) {
             return Err("KVAC revealed value mismatch");
         }
-        issuer_blind_issue(rng, &self.gens, &self.value_sk, req, context)
+        ha_issuer_blind_issue_unlocked(rng, &self.value_sk, req, context)
     }
 
     fn verify_and_spend_value(
@@ -147,7 +148,7 @@ impl<G: PrimeGroup> AnonCredentialBackend for CmzKvacBackend<G> {
                 return Err("KVAC value nullifier already spent");
             }
         }
-        verify_value_reissue(&self.gens, &self.value_sk, proof, context)?;
+        ha_verify_reissue_unlocked(&self.value_sk, proof, context)?;
         let primary_nf = proof.inputs[0].nullifier.to_compressed_vec();
         for nf in local_nfs {
             self.spent_value_nfs.insert(nf);
@@ -160,7 +161,7 @@ impl<G: PrimeGroup> AnonCredentialBackend for CmzKvacBackend<G> {
         proof: &Self::AntiDosProof,
         current_epoch: u64,
     ) -> Result<Vec<u8>, &'static str> {
-        proof.verify(&self.gens, &self.antidos_sk, current_epoch, &mut self.spent_antidos_nfs)?;
+        proof.verify(&self.antidos_sk, current_epoch, &mut self.spent_antidos_nfs)?;
         Ok(proof.show.nullifier.to_compressed_vec())
     }
 }

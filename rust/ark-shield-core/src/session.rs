@@ -1760,8 +1760,8 @@ mod tests {
     #[cfg(feature = "pq-research")]
     use crate::cred_backend::{PqAntiDosSpendProof, PqVoucherStarkStatement};
     use crate::kvac::{
-        create_blind_issue_request, issuer_blind_issue, user_verify_and_unblind,
-        AntiDosPresentation, IssuerSecretKey, KvacGens,
+        ha_create_blind_issue_request, ha_issuer_blind_issue_unlocked,
+        ha_user_verify_and_unblind_unlocked, AntiDosPresentation, HaIssuerSecretKey, KvacGens,
     };
     #[cfg(feature = "p521")]
     use crate::p521_group::P521Group;
@@ -2320,19 +2320,15 @@ mod tests {
         // 5. BarkAntiDosArm wire roundtrip (BlindedKvac on Secp256k1 + optional P-521 & PqWhirStark)
         {
             let gens = KvacGens::<Secp256k1Group>::standard();
-            let sk = IssuerSecretKey::<Secp256k1Group>::random(&mut rng);
+            let sk = HaIssuerSecretKey::<Secp256k1Group>::random(&mut rng);
             let pp = sk.public_params(&gens);
-            let ad_serial = crate::group_trait::PrimeScalar::random(&mut rng);
-            let (req, st) = create_blind_issue_request::<Secp256k1Group, _>(
-                &mut rng,
-                crate::group_trait::PrimeScalar::from_u64(100),
-                ad_serial,
-                true,
-                b"ad-secp",
-            );
-            let resp = issuer_blind_issue(&mut rng, &gens, &sk, &req, b"ad-secp").unwrap();
-            let cred = user_verify_and_unblind(&gens, &pp, &req, &resp, &st, b"ad-secp").unwrap();
-            let pres = AntiDosPresentation::build(&mut rng, &gens, &pp, &cred, 100, [0x43; 32]);
+            let (req, st, _) =
+                ha_create_blind_issue_request::<Secp256k1Group, _>(&mut rng, 100, true, b"ad-secp")
+                    .unwrap();
+            let resp = ha_issuer_blind_issue_unlocked(&mut rng, &sk, &req, b"ad-secp").unwrap();
+            let cred =
+                ha_user_verify_and_unblind_unlocked(&pp, &req, &resp, &st, 100, b"ad-secp").unwrap();
+            let pres = AntiDosPresentation::build(&mut rng, &pp, &cred, 100, [0x43; 32]).unwrap();
             let arm_kvac = BarkAntiDosArm::<Secp256k1Group>::BlindedKvac(pres);
             let arm_kvac_dec =
                 BarkAntiDosArm::<Secp256k1Group>::from_wire_bytes(&arm_kvac.to_wire_bytes())
@@ -2344,19 +2340,14 @@ mod tests {
         #[cfg(feature = "p521")]
         {
             let gens = KvacGens::<P521Group>::standard();
-            let sk = IssuerSecretKey::<P521Group>::random(&mut rng);
+            let sk = HaIssuerSecretKey::<P521Group>::random(&mut rng);
             let pp = sk.public_params(&gens);
-            let ad_p521_serial = crate::group_trait::PrimeScalar::random(&mut rng);
-            let (req, st) = create_blind_issue_request::<P521Group, _>(
-                &mut rng,
-                crate::group_trait::PrimeScalar::from_u64(100),
-                ad_p521_serial,
-                true,
-                b"ad",
-            );
-            let resp = issuer_blind_issue(&mut rng, &gens, &sk, &req, b"ad").unwrap();
-            let cred = user_verify_and_unblind(&gens, &pp, &req, &resp, &st, b"ad").unwrap();
-            let pres = AntiDosPresentation::build(&mut rng, &gens, &pp, &cred, 100, [0x44; 32]);
+            let (req, st, _) =
+                ha_create_blind_issue_request::<P521Group, _>(&mut rng, 100, true, b"ad").unwrap();
+            let resp = ha_issuer_blind_issue_unlocked(&mut rng, &sk, &req, b"ad").unwrap();
+            let cred =
+                ha_user_verify_and_unblind_unlocked(&pp, &req, &resp, &st, 100, b"ad").unwrap();
+            let pres = AntiDosPresentation::build(&mut rng, &pp, &cred, 100, [0x44; 32]).unwrap();
             let arm_kvac = BarkAntiDosArm::<P521Group>::BlindedKvac(pres);
             let arm_kvac_dec =
                 BarkAntiDosArm::<P521Group>::from_wire_bytes(&arm_kvac.to_wire_bytes()).unwrap();

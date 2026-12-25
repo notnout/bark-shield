@@ -21,7 +21,7 @@ flowchart TD
 
     subgraph L1["Layer 1 - Blinded Rounds & 2-Step Pre-Broadcast Connector Forfeits"]
         direction LR
-        W1["Phase 0<br/>Signed RoundParams/v5"]
+        W1["Phase 0<br/>Signed RoundParams/v6"]
         W2["Phase 1 (Tor #1)<br/>InputAttest/v4 + cosigner_pk<br/>9-Eq NIZK + RefreshFees"]
         W3["Phase 2 (Tor #2)<br/>Show + AggBP51<br/>820 B (m=4)"]
         W4["Phase 3a (TreeSigned)<br/>Radix-4 All Nodes + 0 sat P2A<br/>Proposal/v4 / Aborted Blame"]
@@ -34,7 +34,7 @@ flowchart TD
         Q1["3-State VtxoTaint<br/>PreMix / Clean / Quarantined"]
         Q2["19-Entry 1-2-5 Denoms<br/>PR-1 Backtracking <= 3+1"]
         Q3["Stealth Mailbox m/350'/1'/k<br/>Committed Wakeup / generate_in_bucket"]
-        Q4["KVAC Anti-DoS (501 B, 5-Eq)<br/>MPP Anti-Hash-Link Guard"]
+        Q4["KVAC Anti-DoS (314 B, 5-Eq)<br/>MPP Anti-Hash-Link Guard"]
         Q5["RAM Nonces (bark) / WALs<br/>2,048-Leaf SHRINCS WAL"]
     end
 
@@ -70,7 +70,7 @@ flowchart TD
 
 ## Diagram 2: Blinded Round (WabiSabi-Ark) + Strict 2-Step Pre-Broadcast Connector Forfeit Sequence (Phases 0–3)
 
-Illustrates dual-Tor stream isolation (`IsolateSOCKSAuth`), signed `RoundParams/v5` (`369 B` BIP-340 / `675 B` P-521 packed66 / `1,782 B` SHRINCS) committing `ppm_per_1000_blocks`, `vtxo_exit_delta`, cohort-wide `wakeup_prefix_bits`, epoch-scoped Anti-DoS keys, and homogeneous `range_proof_mode`, `InputAttest/v4` committing `(input_exit_delta, remaining_blocks)` (blocking Phase-1 MITM false-blame bans) with per-input expiry-weighted `RefreshFees`, the 9-equation Issuer Honest-Issuance NIZK, the strict 2-step Phase-3 `RoundPhase` barrier (`CollectingInputs -> CollectingOutputs -> SigningTree -> TreeSigned -> Finalized`, plus `Aborted` on `BlameAbort`), `fee_sats == 0` with `AggregatedBulletproof51` (`820 B` for `m = 4`), `amount_sat >= P2TR_DUST_SAT (330 sat)` receipt enforcement (`reissue_credentials_only` emits no receipt for `0`-sat splits), **input-cosigned** multi-level bottom-up radix-4 TRUC v3 VTXO trees (`build_radix4_vtxo_tree`, signing **ALL internal nodes `nodes[0..]`**, attaching witnesses to every `signed_nodes[k]`, `<= 4` child P2TR + `0 sat` BIP-433 P2A ephemeral anchor per node, `vsize <= 1,000 vB` per node & `tx_round.vsize() <= 10,000 vB`) under `Proposal/v4` (committing `tx_round_txid` + `vtxo_tree_root_txid`) with stateful ASP-last nonce locking (`lock_user_tree_nonces_and_reveal_asp_nonce` rejecting `raw_r_eff.is_identity()` before partials), `finalize_tree_signing` delivering `SignedVtxoTree` in `TreeSigned` verified client-side via `verify_proposal_and_signed_tree` strictly before `submit_forfeits_and_broadcast`, `NonceAgg` (`0x00*33` sentinel + `R = G` fallback, `NonceCancellationRetry`), hedged `NonceGen`, `ApplyTweak`, signed `BlameAbort` (`RoundPhase::Aborted`) + `restart_blame_round` (requiring `Aborted`, non-empty culprits, `attempt_seq < MAX_BLAME_ROUNDS = 2`, rotating `kvac_value_sk`, rejecting prior `output_pubkey`s, signing fresh `RoundParams/v5`), RAM-only `RoundSecretNonces` in production `bark`, `EquivocationFraudProof`, and **pre-broadcast flat `1 + N` connector forfeits** (`InteractiveConnectorForfeitGate` delegated to `ark-shield-verified-core`, `connector_forfeit_pre_broadcast_safe`, Bitcoin Core v29+ Ephemeral Dust compliant: `output[0] = vtxo_amount_sat + 330 sat`, `output[1] = 0 sat` P2A, strict `fee == 0 sat`, CPFP via 1P1C; flat-connector L1 footprint `43 * N` vB/round on `tx_round`, e.g., `~2,752 vB` at `N = 64`, ~7× stock `bark`, explicit `unredeemed_dust_burn_sat` reporting) eliminating the post-confirmation `hArk` 1-of-N hostage vs. server-theft dilemma (`post_confirm_shared_unlock_deadlock`). Blinded Rounds are interactive-only (`AutoRefreshStrategy::Delegated` remains the non-private offline expiry fallback).
+Illustrates dual-Tor stream isolation (`IsolateSOCKSAuth`), signed `RoundParams/v6` (`500 B` BIP-340 / `942 B` P-521 packed66 / `1,913 B` SHRINCS) committing `ppm_per_1000_blocks`, `vtxo_exit_delta`, cohort-wide `wakeup_prefix_bits`, epoch-scoped Anti-DoS keys, and homogeneous `InputAttest/v4` committing `(input_exit_delta, remaining_blocks)` (blocking Phase-1 MITM false-blame bans) with per-input expiry-weighted `RefreshFees`, the 9-equation Issuer Honest-Issuance NIZK, the strict 2-step Phase-3 `RoundPhase` barrier (`CollectingInputs -> CollectingOutputs -> SigningTree -> TreeSigned -> Finalized`, plus `Aborted` on `BlameAbort`), `fee_sats == 0` with `AggregatedBulletproof51` (`820 B` for `m = 4`), `amount_sat >= P2TR_DUST_SAT (330 sat)` receipt enforcement (`reissue_credentials_only` emits no receipt for `0`-sat splits), **input-cosigned** multi-level bottom-up radix-4 TRUC v3 VTXO trees (`build_radix4_vtxo_tree`, signing **ALL internal nodes `nodes[0..]`**, attaching witnesses to every `signed_nodes[k]`, `<= 4` child P2TR + `0 sat` BIP-433 P2A ephemeral anchor per node, `vsize <= 1,000 vB` per node & `tx_round.vsize() <= 10,000 vB`) under `Proposal/v4` (committing `tx_round_txid` + `vtxo_tree_root_txid`) with stateful ASP-last nonce locking (`lock_user_tree_nonces_and_reveal_asp_nonce` rejecting `raw_r_eff.is_identity()` before partials), `finalize_tree_signing` delivering `SignedVtxoTree` in `TreeSigned` verified client-side via `verify_proposal_and_signed_tree` strictly before `submit_forfeits_and_broadcast`, `NonceAgg` (`0x00*33` sentinel + `R = G` fallback, `NonceCancellationRetry`), hedged `NonceGen`, `ApplyTweak`, signed `BlameAbort` (`RoundPhase::Aborted`) + `restart_blame_round` (requiring `Aborted`, non-empty culprits, `attempt_seq < MAX_BLAME_ROUNDS = 2`, rotating `kvac_value_sk`, rejecting prior `output_pubkey`s, signing fresh `RoundParams/v6`), RAM-only `RoundSecretNonces` in production `bark`, `EquivocationFraudProof`, and **pre-broadcast flat `1 + N` connector forfeits** (`InteractiveConnectorForfeitGate` delegated to `ark-shield-verified-core`, `connector_forfeit_pre_broadcast_safe`, Bitcoin Core v29+ Ephemeral Dust compliant: `output[0] = vtxo_amount_sat + 330 sat`, `output[1] = 0 sat` P2A, strict `fee == 0 sat`, CPFP via 1P1C; flat-connector L1 footprint `43 * N` vB/round on `tx_round`, e.g., `~2,752 vB` at `N = 64`, ~7× stock `bark`, explicit `unredeemed_dust_burn_sat` reporting) eliminating the post-confirmation `hArk` 1-of-N hostage vs. server-theft dilemma (`post_confirm_shared_unlock_deadlock`). Blinded Rounds are interactive-only (`AutoRefreshStrategy::Delegated` remains the non-private offline expiry fallback).
 
 ```mermaid
 sequenceDiagram
@@ -79,9 +79,9 @@ sequenceDiagram
     participant C2 as Client (Tor #2)
     participant L1 as Bitcoin L1
 
-    Note over S,C2: Phase 0 - Signed RoundParams/v5
-    S->>C1: Signed RoundParams/v5 (KVAC + Anti-DoS + ppm + exit_delta + wakeup_bits)
-    S->>C2: RoundParams/v5 (cross-checked identical digest)
+    Note over S,C2: Phase 0 - Signed RoundParams/v6
+    S->>C1: Signed RoundParams/v6 (KVAC + Anti-DoS + ppm + exit_delta + wakeup_bits)
+    S->>C2: RoundParams/v6 (cross-checked identical digest)
 
     Note over S,C1: Phase 1 - Input Registration (Tor #1)
     C1->>S: InputAttest/v4 (exit_delta, rem_blocks) + cosigner_pk + BlindReq
@@ -129,8 +129,8 @@ sequenceDiagram
 ## Diagram 3: 3-State Wallet Quarantine, `SpendPolicy`, & Crash-Safe WAL State Machine
 
 Shows mechanically proved client invariants from `StateMachinePrivacy.lean`, `SessionSafety.lean`, and `RustRefinement.lean`:
-1. **3-State VTXO Quarantine & `SpendPolicy` (`quarantine_severs_wallet_linkage`, `quarantine_never_links_two_ln_sessions`):** Under default `SpendPolicy::StrictSingleClean`, `PreMix` and `Quarantined` VTXOs never fund outbound Lightning sends or merge across sessions (`AllowMultiClean` and `ExplicitUrgentOverride` remain explicit opt-ins). Every outbound LN send enforces fresh change keys (`change_pk != htlc_pk`), disabling `m/350'/2'` recovery mailbox uploads (`post_recovery_vtxo_ids`) and `RecoverVtxosByXpub` is explicitly **staged** behind `GetRoundFilters` RPC (`pver = 7`) + a versioned, crash-atomic seed-encrypted backup (`m/350'/99'/0'`) so off-round `arkoor`/LN VTXOs are never lost on device loss, and PR-1 stock `captaind` planning uses cliff-free backtracking `plan_pr1_stock_refresh_outputs` (19-entry `CANONICAL_DENOMS_SAT` emitting `<= 3` canonical `Clean` outputs + `1` explicit `Quarantined` remainder within `max_round_participation_outputs = 4`, backtracking on `D + r` when `1 <= r < 330` so e.g. `1_000_200 -> [500_000, 200_000, 200_000]` clean + `100_200` quarantined, proved in Lean `rust_pr1_stock_refresh_exact_conservation_and_bounds`, conserving 100% of satoshis with zero KVAC). Mobile push wakeups use single-bucket key grinding (`EphemeralMailbox::from_keypair_with_prefix_bits` rejecting `Point::IDENTITY` + `generate_in_bucket`, globally committed via `RoundParams/v5.wakeup_prefix_bits`, avoiding the $\binom{64}{4} = 635{,}376$ multi-bucket subset fingerprint) or Tor/OHTTP polling.
-2. **Crash-Safe WAL Signing Persistence (`wal_crash_trace_never_reuses_nonce`, `shrincs_wal_crash_never_reuses_leaf`, `shrincs_wal_fors_at_most_once`):** Production `bark` keeps ephemeral `secp256k1` `RoundSecretNonces` strictly in volatile RAM (`PersistentNonceWal` / `CrashSafeNonceStore` using `MuSig2SecNonce::generate_hedged` applies only to custom signers persisting sessions across restarts). Stateful height-11 `2,048`-leaf `SHRINCS` WOTS+C leaves (`1,461 B` sig, `Node/v3`)—and the single-use `fors_spent` bit for the strictly one-time emergency FORS fallback (`2,369 B`, `FORS/Node/v3`)—both providing **128-bit classical / 64-bit Grover PQ** at `n = 16`, `fsync` to durable WAL (with strict parent-directory `sync_all()` error propagation) before any signature leaves the device. After power loss, volatile RAM is wiped and post-crash resume reloads strictly from `walNextId`, `walNextLeaf`, and `fors_spent` with zero reuse.
+1. **3-State VTXO Quarantine & `SpendPolicy` (`quarantine_severs_wallet_linkage`, `quarantine_never_links_two_ln_sessions`):** Under default `SpendPolicy::StrictSingleClean`, `PreMix` and `Quarantined` VTXOs never fund outbound Lightning sends or merge across sessions (`AllowMultiClean` and `ExplicitUrgentOverride` remain explicit opt-ins). Every outbound LN send enforces fresh change keys (`change_pk != htlc_pk`), disabling `m/350'/2'` recovery mailbox uploads (`post_recovery_vtxo_ids`) and `RecoverVtxosByXpub` is explicitly **staged** behind `GetRoundFilters` RPC (`pver = 7`) + a versioned, crash-atomic seed-encrypted backup (`m/350'/99'/0'`) so off-round `arkoor`/LN VTXOs are never lost on device loss, and PR-1 stock `captaind` planning uses cliff-free backtracking `plan_pr1_stock_refresh_outputs` (19-entry `CANONICAL_DENOMS_SAT` emitting `<= 3` canonical `Clean` outputs + `1` explicit `Quarantined` remainder within `max_round_participation_outputs = 4`, backtracking on `D + r` when `1 <= r < 330` so e.g. `1_000_200 -> [500_000, 200_000, 200_000]` clean + `100_200` quarantined, proved in Lean `rust_pr1_stock_refresh_exact_conservation_and_bounds`, conserving 100% of satoshis with zero KVAC). Mobile push wakeups use single-bucket key grinding (`EphemeralMailbox::from_keypair_with_prefix_bits` rejecting `Point::IDENTITY` + `generate_in_bucket`, globally committed via `RoundParams/v6.wakeup_prefix_bits`, avoiding the $\binom{64}{4} = 635{,}376$ multi-bucket subset fingerprint) or Tor/OHTTP polling.
+2. **Crash-Safe WAL Signing Persistence (`wal_crash_trace_never_reuses_nonce`, `shrincs_wal_crash_never_reuses_leaf`, `shrincs_wal_fors_at_most_once`):** Production `bark` keeps ephemeral `secp256k1` `RoundSecretNonces` strictly in volatile RAM (`PersistentNonceWal` / `CrashSafeNonceStore` using `MuSig2SecNonce::generate_hedged` applies only to custom signers persisting sessions across restarts). Stateful height-11 `2,048`-leaf `SHRINCS` WOTS+C leaves (`1,461 B` sig, `Node/v3`)—and the single-use `fors_spent` bit for the strictly one-time emergency FORS fallback (`2,500 B`, `FORS/Node/v3`)—both providing **128-bit classical / 64-bit Grover PQ** at `n = 16`, `fsync` to durable WAL (with strict parent-directory `sync_all()` error propagation) before any signature leaves the device. After power loss, volatile RAM is wiped and post-crash resume reloads strictly from `walNextId`, `walNextLeaf`, and `fors_spent` with zero reuse.
 
 ```mermaid
 stateDiagram-v2
@@ -226,7 +226,7 @@ flowchart LR
 
     subgraph ST3["Stage 3 - PQ Research (SHA-256)"]
         S3A["Vouchers: WHIR F_p^5 Prototype<br/>~66.3 KB Vector, 265-293 MiB"]
-        S3B["Receipts: SHRINCS Node/v3 (1,461 B)<br/>+ 1-Time FORS/v3 (2,369 B), 64b PQ"]
+        S3B["Receipts: SHRINCS Node/v3 (1,461 B)<br/>+ 1-Time FORS/v3 (2,500 B), 64b PQ"]
         S3C["Tree: L1 Covenants + P2MR"]
         S3D["Upgrade Path:<br/>F_p^8 (Cl128+Slack) · F_p^9/F_p^10 + SHA-384 + n=24/32"]
     end
@@ -255,11 +255,11 @@ xychart-beta
     bar [688, 754, 1376, 820, 2752]
 ```
 
-### 6B. 2-to-3 `ValueReissueProof` Range-Proof Bytes & Verification Latency (`secp256k1`)
+### 6B. 2-to-3 `HaReissueRequest` Range-Proof Bytes & Verification Latency (`secp256k1`)
 
 ```mermaid
 xychart-beta
-    title "2-to-3 ValueReissueProof Verification Latency on secp256k1 (ms)"
+    title "2-to-3 HaReissueRequest Verification Latency on secp256k1 (ms)"
     x-axis ["AggBP51 (820 B range)", "BP51 (2,064 B range)", "AOS51 (19,737 B range)"]
     y-axis "Full Reissue Verify Latency (ms)" 0 --> 36
     bar [11.38, 11.74, 31.80]
@@ -277,16 +277,16 @@ xychart-beta
 
 ### Accompanying Verified Benchmark & Size Tables
 
-#### Table 6.1: `AggregatedBulletproof51` (`m ∈ {1, 2, 4}`) & 2-to-3 `ValueReissueProof` Benchmarks
+#### Table 6.1: `AggregatedBulletproof51` (`m ∈ {1, 2, 4}`) & 2-to-3 `HaReissueRequest` Benchmarks
 
 | Construction / Mode | `secp256k1` Size | `secp256k1` Verify | `NIST P-521` Size | Notes |
 | :--- | ---: | ---: | ---: | :--- |
 | **`AggregatedBulletproof51` (`m = 1`)** | **`688 B`** | **`2.47 ms`** | **`1,402 B`** | Identical to single `BulletproofRange51` (`6` IPA rounds) |
 | **`AggregatedBulletproof51` (`m = 2`)** | **`754 B`** | **`4.00 ms`** | **`1,536 B`** | `1.82×` smaller than `2 × 688 = 1,376 B` (`7` IPA rounds) |
 | **`AggregatedBulletproof51` (`m = 4`)** | **`820 B`** | **`6.78 ms`** | **`1,670 B`** | **`3.36×` smaller** than `4 × 688 = 2,752 B` (`8` IPA rounds) |
-| **2-to-3 `ValueReissueProof` (`AggBP51`)** | **`820 B`** range (`3,320 B` wire) | **`11.38 ms`** | `1,670 B` range | Pads `k = 3` to `m = 4` in one single-MSM IPA proof |
-| **2-to-3 `ValueReissueProof` (`BP51`)** | `2,064 B` range (`4,564 B` wire) | `11.74 ms` | `4,206 B` range | 3 independent 6-round `BulletproofRange51` proofs |
-| **2-to-3 `ValueReissueProof` (`AOS51`)** | `19,737 B` range (`22,249 B` wire) | `31.80 ms` | `40,545 B` range | Legacy zero-setup OR-ring fallback (`RangeProofMode::Aos51`) |
+| **2-to-3 `HaReissueRequest` (`AggBP51`)** | **`820 B`** range (`3,320 B` wire) | **`11.38 ms`** | `1,670 B` range | Pads `k = 3` to `m = 4` in one single-MSM IPA proof |
+| **2-to-3 `HaReissueRequest` (`BP51`)** | `2,064 B` range (`4,564 B` wire) | `11.74 ms` | `4,206 B` range | 3 independent 6-round `BulletproofRange51` proofs |
+| **2-to-3 `HaReissueRequest` (`AOS51`)** | `19,737 B` range (`22,249 B` wire) | `31.80 ms` | `40,545 B` range | Legacy zero-setup OR-ring fallback (removed in Option B unification) |
 
 #### Table 6.2: Classical, Off-Chain `P-521`, and Full-PQ Primitive Wire Sizes
 
@@ -294,10 +294,10 @@ xychart-beta
 | :--- | ---: | ---: | ---: | :--- |
 | **51-Bit Range Proof (`Aos51` Legacy)** | `6,579 B` | `13,515 B` | *Inside STARK* | Zero-setup OR-ring fallback |
 | **51-Bit Range Proof (`BP51` / `AggBP51` `m=4`)** | **`688 B`** / **`820 B`** | **`1,402 B`** / **`1,670 B`** | *Inside STARK* | `9.56×` vs AOS51; `3.36×` vs `4×BP51` |
-| **CMZ14 `ShowPresentation` (GGM/AGM + ROM)** | **`423 B`** | **`865 B`** | *Inside STARK* | Unlinkable re-randomized MAC presentation + nullifier |
-| **Compact 1-in / 1-chg `ValueReissueProof` Wire** | **`1,725 B`** | **`3,493 B`** | **`~66.3 KB`** *(`Pq100` STIR-round profile)* | Includes `agg_bulletproof` tag; `fee_sats == 0` |
-| **Ark Server Receipt Signature (`ReceiptSigner`)** | **`64 B`** (`BIP-340`) | **`132 B`** (`P-521` packed66; `66 B` pk) | **`1,461 B`** stateful / **`2,369 B`** 1-time FORS | Height-11 `2,048`-leaf `SHRINCS` (`Node/v3` & `FORS/Node/v3`; **both 128-bit classical / 64-bit Grover PQ** at `n = 16`) |
-| **Framed `RoundParams/v5` / `OutputInclusionReceipt`** | **`369 B`** / `196 B` (`BIP-340`) | **`675 B`** / `231 B` (`P-521` packed66) | **`1,782 B`** / **`1,593 B`** (`SHRINCS`) | `RoundParams/v5` commits `ppm_per_1000_blocks`, `vtxo_exit_delta`, `wakeup_prefix_bits`, `antidos_kvac_params`, & `range_proof_mode` |
+| **CMZ14 `HaShowDirect` (GGM/AGM + ROM)** | **`423 B`** | **`865 B`** | *Inside STARK* | Unlinkable re-randomized MAC presentation + nullifier |
+| **Compact 1-in / 1-chg `HaReissueRequest` Wire** | **`1,700 B`** | **`3,440 B`** | **`~66.3 KB`** *(`Pq100` STIR-round profile)* | Includes `agg_bulletproof` tag; `fee_sats == 0` |
+| **Ark Server Receipt Signature (`ReceiptSigner`)** | **`64 B`** (`BIP-340`) | **`132 B`** (`P-521` packed66; `66 B` pk) | **`1,461 B`** stateful / **`2,500 B`** 1-time FORS | Height-11 `2,048`-leaf `SHRINCS` (`Node/v3` & `FORS/Node/v3`; **both 128-bit classical / 64-bit Grover PQ** at `n = 16`) |
+| **Framed `RoundParams/v6` / `OutputInclusionReceipt`** | **`500 B`** / `196 B` (`BIP-340`) | **`675 B`** / `231 B` (`P-521` packed66) | **`1,913 B`** / **`1,593 B`** (`SHRINCS`) | `RoundParams/v6` commits `ppm_per_1000_blocks`, `vtxo_exit_delta`, `wakeup_prefix_bits`, `antidos_kvac_params`, & `lock_mode` |
 
 #### Table 6.3: Stage-3 PQ Research KoalaBear $\mathbb{F}_{p^5}$ `WHIR-STARK` Mobile Optimization (Depth-10, 1,024 Leaves)
 
@@ -331,7 +331,7 @@ flowchart LR
     BASE["Baseline bark<br/>pver 4..6<br/>HtlcVtxoPolicy 0x0c"]
     PR1["PR 1: Client Hygiene<br/>pver 6 (Ready to Upstream)<br/>Quarantine + Backtracking <= 3+1<br/>generate_in_bucket + Tor"]
     PR2["PR 2: Blinded Anti-DoS<br/>pver 7 (Prototype; CT Backend)<br/>CMZ14 Show (423 B) + 5-Eq SHVZK<br/>BP51/AggBP51 + GetRoundFilters"]
-    PR3["PR 3: Blinded Rounds<br/>pver 8 (Prototype; Regtest + CT)<br/>RoundParams/v5 + Radix-4 All Nodes<br/>TreeSigned + 0-Fee P2A Forfeits"]
+    PR3["PR 3: Blinded Rounds<br/>pver 8 (Prototype; Regtest + CT)<br/>RoundParams/v6 + Radix-4 All Nodes<br/>TreeSigned + 0-Fee P2A Forfeits"]
     PR4["PR 4: Private LN & PQ<br/>pver 9 (Future / Research)<br/>Client Onion 0x0c (Ext. LN)<br/>3-Regime 0x0d (0-CSV L1) / PQ"]
 
     BASE --> PR1 --> PR2 --> PR3 --> PR4

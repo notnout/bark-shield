@@ -1,6 +1,6 @@
 # Oblivious Adaptor-for-Forfeit Exchange (`HA-KVAC` OAFE)
 
-> **Scope:** Integrated into `ark-shield-core` (`rust/ark-shield-core/src/oafe/`), serialized in canonical `BSHW\x01` (`wire.rs`), cross-verified in pure Python 3 (`scripts/verify_vectors.py` Section 8), and formally verified across **22 additional pure Lean 4 declarations** (`OafeHaKvac.lean`, `OafeAdaptor.lean`, `OafeRoundSafety.lean`; zero Mathlib, zero `sorry`, zero `native_decide`).
+> **Scope:** Integrated into `ark-shield-core` (`rust/ark-shield-core/src/kvac.rs` + `rust/ark-shield-core/src/oafe/`), serialized in canonical `BSHW\x01` (`wire.rs`), cross-verified in pure Python 3 (`scripts/verify_vectors.py` Section 8), and formally verified across **25 pure Lean 4 declarations** (`OafeHaKvac.lean`, `OafeAdaptor.lean`, `OafeRoundSafety.lean`; zero Mathlib, zero `sorry`, zero `native_decide`).
 > **Cryptographic basis:** Pure `secp256k1` on Bitcoin mainnet (generic over `PrimeGroup`, also verified on `NIST P-521`), zero Bitcoin soft forks, and zero new assumptions beyond CMZ14 AGM + DDH + BIP-340 / MuSig2 ROM.
 
 ---
@@ -22,7 +22,7 @@ Bark-Shield's baseline interactive pre-broadcast flat-connector gate (`connector
 
 ## 2. Protocol Design (`rust/ark-shield-core/src/oafe/`)
 
-### 2.1 Hardened Credential Format (`ha_kvac.rs`)
+### 2.1 Hardened Lock-Optional Credential Format (`src/kvac.rs`)
 
 Global issuer parameters committed in round params:
 - `C_x0 = x0 * G + x0_blind * H`

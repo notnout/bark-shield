@@ -1530,10 +1530,10 @@ mod tests {
     use rand::SeedableRng;
 
     use crate::kvac::{
-        build_show_presentation, create_blind_issue_request, issuer_blind_issue,
-        prove_value_reissue, prove_value_reissue_aggregated, prove_value_reissue_compact,
-        user_verify_and_unblind, verify_show_presentation, verify_value_reissue, BitOrProof,
-        IssuerSecretKey, KvacGens,
+        ha_build_reissue_request_unlocked, ha_create_blind_issue_request,
+        ha_issuer_blind_issue_unlocked, ha_process_reissue_unlocked, ha_reissue_output_ctx,
+        ha_user_verify_and_unblind_unlocked, ha_verify_reissue_unlocked, HaIssuerSecretKey,
+        KvacGens,
     };
     use crate::secp_group::MAX_BTC_SATS;
 
@@ -1868,182 +1868,95 @@ mod tests {
         );
     }
 
-    fn test_2to3_value_reissue_compact_vs_aos_for_group<G: PrimeGroup>(
+    fn test_2to3_ha_reissue_aggregated_for_group<G: PrimeGroup>(
         seed: u64,
-        expected_bp_bytes: usize,
         expected_agg_m4_bytes: usize,
-        expected_aos_bytes: usize,
     ) {
         let mut rng = StdRng::seed_from_u64(seed);
         let gens = KvacGens::<G>::standard();
         let _ = BpGens::<G>::cached_or_generate();
         let _ = AggBpGens::<G>::cached_or_generate();
 
-        let sk = IssuerSecretKey::<G>::random(&mut rng);
+        let sk = HaIssuerSecretKey::<G>::random(&mut rng);
         let pp = sk.public_params(&gens);
-        let ctx = b"bp51-kvac-2to3-reissue-v1";
+        let ctx = b"bp51-ha-kvac-2to3-reissue-v2";
 
-        let ser1 = G::Scalar::random(&mut rng);
-        let (req1, st1) = create_blind_issue_request::<G, _>(
-            &mut rng,
-            G::Scalar::from_u64(700_000),
-            ser1,
-            true,
-            ctx,
-        );
-        let resp1 = issuer_blind_issue(&mut rng, &gens, &sk, &req1, ctx).unwrap();
-        let cred1 = user_verify_and_unblind(&gens, &pp, &req1, &resp1, &st1, ctx).unwrap();
+        let (req1, st1, _) =
+            ha_create_blind_issue_request::<G, _>(&mut rng, 700_000, true, ctx).unwrap();
+        let resp1 = ha_issuer_blind_issue_unlocked(&mut rng, &sk, &req1, ctx).unwrap();
+        let cred1 =
+            ha_user_verify_and_unblind_unlocked(&pp, &req1, &resp1, &st1, 700_000, ctx).unwrap();
 
-        let ser2 = G::Scalar::random(&mut rng);
-        let (req2, st2) = create_blind_issue_request::<G, _>(
-            &mut rng,
-            G::Scalar::from_u64(300_000),
-            ser2,
-            true,
-            ctx,
-        );
-        let resp2 = issuer_blind_issue(&mut rng, &gens, &sk, &req2, ctx).unwrap();
-        let cred2 = user_verify_and_unblind(&gens, &pp, &req2, &resp2, &st2, ctx).unwrap();
+        let (req2, st2, _) =
+            ha_create_blind_issue_request::<G, _>(&mut rng, 300_000, true, ctx).unwrap();
+        let resp2 = ha_issuer_blind_issue_unlocked(&mut rng, &sk, &req2, ctx).unwrap();
+        let cred2 =
+            ha_user_verify_and_unblind_unlocked(&pp, &req2, &resp2, &st2, 300_000, ctx).unwrap();
 
-        let new_outs = [
-            (450_000u64, G::Scalar::random(&mut rng)),
-            (250_000u64, G::Scalar::random(&mut rng)),
-            (199_500u64, G::Scalar::random(&mut rng)),
-        ];
-
-        // 1. Compact per-output Bulletproof51
-        let t0 = Instant::now();
-        let (bp_reissue, bp_states) = prove_value_reissue_compact(
-            &mut rng,
-            &gens,
-            &pp,
-            &[cred1.clone(), cred2.clone()],
-            &new_outs,
-            100_000,
-            500,
-            ctx,
-        )
-        .expect("compact 2-to-3 reissue must prove");
-        let bp_prove_ms = t0.elapsed().as_secs_f64() * 1000.0;
-
-        let t1 = Instant::now();
-        verify_value_reissue(&gens, &sk, &bp_reissue, ctx)
-            .expect("compact 2-to-3 reissue must verify");
-        let bp_verify_ms = t1.elapsed().as_secs_f64() * 1000.0;
-
-        for out in &bp_reissue.outputs {
-            assert!(out.range_proof.bits.is_empty());
-            let bp = out.bulletproof.as_ref().expect("BulletproofRange51");
-            assert_eq!(bp.serialized_size_bytes(), expected_bp_bytes);
-        }
-
-        // 2. AggregatedBulletproof51 (all 3 outputs in ONE single IPA proof!)
+        let out_amounts = [450_000u64, 250_000u64, 200_000u64];
         let t_agg0 = Instant::now();
-        let (agg_reissue, _) = prove_value_reissue_aggregated(
+        let (agg_reissue, out_states) = ha_build_reissue_request_unlocked(
             &mut rng,
-            &gens,
             &pp,
-            &[cred1.clone(), cred2.clone()],
-            &new_outs,
+            &[&cred1, &cred2],
+            &out_amounts,
             100_000,
-            500,
             ctx,
         )
-        .expect("aggregated 2-to-3 reissue must prove");
+        .expect("aggregated 2-to-3 HA reissue must prove");
         let agg_prove_ms = t_agg0.elapsed().as_secs_f64() * 1000.0;
 
         let t_agg1 = Instant::now();
-        verify_value_reissue(&gens, &sk, &agg_reissue, ctx)
-            .expect("aggregated 2-to-3 reissue must verify");
+        let (resps, nfs) = ha_process_reissue_unlocked(&mut rng, &sk, &agg_reissue, ctx)
+            .expect("aggregated 2-to-3 HA reissue must verify");
         let agg_verify_ms = t_agg1.elapsed().as_secs_f64() * 1000.0;
+        assert_eq!(resps.len(), 3);
+        assert_eq!(nfs.len(), 2);
 
         let agg_bp = agg_reissue
-            .agg_bulletproof
+            .range_proof
             .as_ref()
             .expect("agg_bulletproof present");
         assert_eq!(agg_bp.serialized_size_bytes(), expected_agg_m4_bytes);
-        for out in &agg_reissue.outputs {
-            assert!(out.range_proof.bits.is_empty());
-            assert!(out.bulletproof.is_none());
-        }
 
-        // Strict single-mode exclusivity: mixing agg_bulletproof + per-output bulletproof fails!
-        let mut mixed = agg_reissue.clone();
-        mixed.outputs[0].bulletproof = bp_reissue.outputs[0].bulletproof.clone();
-        assert!(verify_value_reissue(&gens, &sk, &mixed, ctx).is_err());
-
-        // Complete blind issuance & re-show of one newly reissued output credential
-        let out0_resp =
-            issuer_blind_issue(&mut rng, &gens, &sk, &bp_reissue.outputs[0].issue_req, ctx)
-                .unwrap();
-        let out0_cred = user_verify_and_unblind(
-            &gens,
+        // Unblind & re-spend newly issued output credential 0.
+        let out_ctx0 = ha_reissue_output_ctx(ctx, 0);
+        let out0_cred = ha_user_verify_and_unblind_unlocked(
             &pp,
-            &bp_reissue.outputs[0].issue_req,
-            &out0_resp,
-            &bp_states[0],
-            ctx,
+            &agg_reissue.out_requests[0],
+            &resps[0],
+            &out_states[0],
+            450_000,
+            &out_ctx0,
         )
         .unwrap();
-        let (out0_show, _) =
-            build_show_presentation(&mut rng, &gens, &pp, &out0_cred, false, None, ctx);
-        assert!(verify_show_presentation(&gens, &sk, &out0_show, ctx));
+        let (resp_spend, _) = ha_build_reissue_request_unlocked(
+            &mut rng,
+            &pp,
+            &[&out0_cred],
+            &[],
+            450_000,
+            b"spend-out0",
+        )
+        .unwrap();
+        ha_verify_reissue_unlocked(&sk, &resp_spend, b"spend-out0").unwrap();
 
         // Adversarial checks
-        let mut dual = bp_reissue.clone();
-        dual.outputs[0].range_proof.bits.push(BitOrProof {
-            c_bit: gens.g,
-            e0: G::Scalar::ONE,
-            s0: G::Scalar::ONE,
-            s1: G::Scalar::ONE,
-        });
-        assert!(verify_value_reissue(&gens, &sk, &dual, ctx).is_err());
+        let mut tampered_bp = agg_reissue.clone();
+        tampered_bp.range_proof.as_mut().unwrap().a_final =
+            tampered_bp.range_proof.as_ref().unwrap().a_final.add(G::Scalar::ONE);
+        assert!(ha_verify_reissue_unlocked(&sk, &tampered_bp, ctx).is_err());
 
-        let mut tampered_bp = bp_reissue.clone();
-        let bp0 = tampered_bp.outputs[1].bulletproof.as_mut().unwrap();
-        bp0.a_final = bp0.a_final.add(G::Scalar::ONE);
-        assert!(verify_value_reissue(&gens, &sk, &tampered_bp, ctx).is_err());
-
-        let mut inflated = bp_reissue.clone();
+        let mut inflated = agg_reissue.clone();
         inflated.public_out_sats += 1;
-        assert!(verify_value_reissue(&gens, &sk, &inflated, ctx).is_err());
-
-        // 3. Compare against legacy Aos51
-        let t2 = Instant::now();
-        let (aos_reissue, _) = prove_value_reissue(
-            &mut rng,
-            &gens,
-            &pp,
-            &[cred1, cred2],
-            &new_outs,
-            100_000,
-            500,
-            ctx,
-        )
-        .expect("AOS 2-to-3 reissue must prove");
-        let aos_prove_ms = t2.elapsed().as_secs_f64() * 1000.0;
-
-        let t3 = Instant::now();
-        verify_value_reissue(&gens, &sk, &aos_reissue, ctx)
-            .expect("AOS 2-to-3 reissue must verify");
-        let aos_verify_ms = t3.elapsed().as_secs_f64() * 1000.0;
-
-        let aos_range_bytes = aos_reissue.outputs[0].range_proof.serialized_size_bytes();
-        assert_eq!(aos_range_bytes, expected_aos_bytes);
-        assert!(aos_reissue.outputs[0].bulletproof.is_none());
+        assert!(ha_verify_reissue_unlocked(&sk, &inflated, ctx).is_err());
 
         println!(
-            "[2-to-3 Reissue {}] AggBP51: {} B total (prove={:.2} ms, verify={:.2} ms) | BP51: {} B total (prove={:.2} ms, verify={:.2} ms) | AOS51: {} B total (prove={:.2} ms, verify={:.2} ms)",
+            "[2-to-3 HA Reissue {}] AggBP51: {} B (prove={:.2} ms, verify={:.2} ms)",
             G::NAME,
             expected_agg_m4_bytes,
             agg_prove_ms,
             agg_verify_ms,
-            3 * expected_bp_bytes,
-            bp_prove_ms,
-            bp_verify_ms,
-            3 * aos_range_bytes,
-            aos_prove_ms,
-            aos_verify_ms,
         );
     }
 
@@ -2073,19 +1986,9 @@ mod tests {
     }
 
     #[test]
-    fn test_kvac_2to3_reissue_bulletproof51_vs_aos51_both_curves() {
-        test_2to3_value_reissue_compact_vs_aos_for_group::<Secp256k1Group>(
-            0xC510_0001,
-            688,
-            820,
-            6579,
-        );
+    fn test_kvac_2to3_reissue_aggregated_both_curves() {
+        test_2to3_ha_reissue_aggregated_for_group::<Secp256k1Group>(0xC510_0001, 820);
         #[cfg(feature = "p521")]
-        test_2to3_value_reissue_compact_vs_aos_for_group::<P521Group>(
-            0xC510_0002,
-            1402,
-            1670,
-            13515,
-        );
+        test_2to3_ha_reissue_aggregated_for_group::<P521Group>(0xC510_0002, 1670);
     }
 }

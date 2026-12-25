@@ -1170,4 +1170,60 @@ theorem ha_kvac_agm_unforgeability_from_poly_identity {Q : Nat}
   ha_kvac_agm_unforgeability_with_e1_tilde f hDistinct
     (ha_kvac_agm_poly_identity_implies_collapsed f hId) k_star hNZ
 
+/--
+  **Theorem 12 (`ha_kvac_unlocked_antidos_reduces_to_cmz14`):**
+  When `lock_point = O` (`y = 0`, `t_pt = O`, `delta = 0`), the unified `HA-KVAC`
+  credential and direct `Show` equation reduce identically to plain CMZ14 `MAC_GGM`:
+  `v = (x0 + x1 * m1 + x2 * m2) * u` and `z_asp = z2 * x2_pub - r_v * G`.
+-/
+theorem ha_kvac_unlocked_antidos_reduces_to_cmz14
+    (gens : KvacGens G) (sk : IssuerSk q)
+    (u v : G) (m1 m2 z z2 r_v : Scalar q)
+    (hMac : v = smul (sk.x0 + sk.x1 * m1 + sk.x2 * m2 + sk.x3 * 0) u) :
+    let u_p := smul z u
+    let v_p := smul z v
+    let c_m2 := add (smul m2 u_p) (smul z2 gens.h)
+    let c_v := add v_p (smul r_v (gen (G := G)))
+    let t_pt : G := zero
+    let x2_pub := smul sk.x2 gens.h
+    let z_asp := sub (add (smul (sk.x0 + sk.x1 * m1) u_p)
+                      (add (smul sk.x2 c_m2) (smul sk.x3 t_pt))) c_v
+    v = smul (sk.x0 + sk.x1 * m1 + sk.x2 * m2) u ∧
+    z_asp = sub (smul z2 x2_pub) (smul r_v (gen (G := G))) := by
+  intro u_p v_p c_m2 c_v t_pt x2_pub z_asp
+  have hMac' : v = smul (sk.x0 + sk.x1 * m1 + sk.x2 * m2) u := by
+    simpa [Scalar.mul_zero, Scalar.add_zero] using hMac
+  have hShow := ha_kvac_show_direct_exact_iff (G := G) (q := q)
+    gens sk u_p c_m2 c_v t_pt m1 m2 z2 0 r_v rfl
+  have hRHS :
+      sub c_v (smul r_v gen) =
+      add (smul (sk.x0 + sk.x1 * m1 + sk.x2 * m2) u_p)
+          (smul sk.x3 (sub t_pt (smul 0 gen))) := by
+    have hZ0 : smul sk.x3 (zero : G) = zero := by
+      have h0 : (zero : G) = smul (0 : Scalar q) gen := (smul_zero gen).symm
+      rw [h0, ← smul_mul, Scalar.mul_zero, smul_zero]
+    simp only [c_v, v_p, u_p, t_pt, add_sub_cancel, smul_zero, sub_self, hZ0, add_zero]
+    rw [hMac', ← smul_mul, Scalar.mul_comm, smul_mul]
+  have hZ := hShow.mpr hRHS
+  simp only [smul_zero, add_zero] at hZ
+  exact ⟨hMac', hZ⟩
+
+/--
+  **Theorem 13 (`ha_kvac_unlocked_antidos_shvzk`):**
+  3-response `(s_m2, s_z2, s_rv)` SHVZK simulator equivalence for unlocked direct
+  `Show` / `AntiDosPresentation` (`t_pt = O`, `s_delta = 0`).
+-/
+theorem ha_kvac_unlocked_antidos_shvzk
+    (gens : KvacGens G) (x2_pub x3_g u_p c_m2 nf z_asp : G)
+    (c s_m2 s_z2 s_rv : Scalar q) :
+    let a_z := sub (sub (smul s_z2 x2_pub) (smul s_rv (gen (G := G)))) (smul c z_asp)
+    let a_cm2 := sub (add (smul s_m2 u_p) (smul s_z2 gens.h)) (smul c c_m2)
+    let a_nf := sub (smul s_m2 gens.h_nf) (smul c nf)
+    sub (add (smul s_z2 x2_pub) (smul 0 x3_g)) (smul s_rv (gen (G := G))) = add a_z (smul c z_asp) ∧
+    add (smul s_m2 u_p) (smul s_z2 gens.h) = add a_cm2 (smul c c_m2) ∧
+    smul s_m2 gens.h_nf = add a_nf (smul c nf) := by
+  intro a_z a_cm2 a_nf
+  have h := ha_kvac_show_direct_shvzk_perfect gens x2_pub x3_g u_p c_m2 nf z_asp c s_m2 s_z2 0 s_rv
+  simpa [a_z, a_cm2, a_nf, smul_zero, add_zero] using h
+
 end ArkPrivacy.Oafe.HaKvac

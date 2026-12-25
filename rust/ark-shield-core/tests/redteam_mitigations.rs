@@ -21,10 +21,10 @@ use ark_shield_core::cred_backend::{
     PqVoucherStarkStatement, TransparentRelationVerifier,
 };
 use ark_shield_core::kvac::{
-    build_show_presentation, create_blind_issue_request, issuer_blind_issue, prove_value_reissue,
-    prove_value_reissue_aggregated, prove_value_reissue_compact, user_verify_and_unblind,
-    verify_value_reissue, IssuerSecretKey, KvacGens, RangeProofMode, ValueReissueProof,
-    MAX_KVAC_REISSUE_ITEMS,
+    ha_build_reissue_request_unlocked, ha_build_show_unlocked, ha_create_blind_issue_request,
+    ha_issuer_blind_issue_unlocked, ha_reissue_output_ctx, ha_user_verify_and_unblind_unlocked,
+    ha_verify_reissue_unlocked, ha_verify_show_direct, HaIssuerSecretKey, HaReissueRequest,
+    KvacGens, MAX_KVAC_REISSUE_ITEMS,
 };
 use ark_shield_core::ptlc::{
     adaptor_extract, adaptor_pre_sign, adaptor_verify_pre_sig,
@@ -95,62 +95,63 @@ fn test_det_eph(pk: Point) -> Point {
 fn test_redteam_kvac_duplicate_nullifier_item_cap_and_revealed_bypass() {
     let mut rng = StdRng::seed_from_u64(0xE101_2026);
     let gens = KvacGens::<Secp256k1Group>::standard();
-    let sk = IssuerSecretKey::<Secp256k1Group>::random(&mut rng);
+    let sk = HaIssuerSecretKey::<Secp256k1Group>::random(&mut rng);
     let pp = sk.public_params(&gens);
     let ctx = b"redteam-kvac";
 
     // Mint ONE 50,000 sat credential
-    let ser = Scalar::random(&mut rng);
-    let (req, st) = create_blind_issue_request::<Secp256k1Group, _>(
-        &mut rng,
-        Scalar::from_u64(50_000),
-        ser,
-        true,
-        ctx,
-    );
-    let resp = issuer_blind_issue(&mut rng, &gens, &sk, &req, ctx).unwrap();
-    let cred = user_verify_and_unblind(&gens, &pp, &req, &resp, &st, ctx).unwrap();
+    let (req, st, _) = ha_create_blind_issue_request::<Secp256k1Group, _>(&mut rng, 50_000, true, ctx).unwrap();
+    let resp = ha_issuer_blind_issue_unlocked(&mut rng, &sk, &req, ctx).unwrap();
+    let cred = ha_user_verify_and_unblind_unlocked(&pp, &req, &resp, &st, 50_000, ctx).unwrap();
 
     // EXPLOIT 3: Single-proof duplicate-nullifier double-count attack (spend ONE 50k cred twice -> 100k!)
-    let (dup_reissue, _) = prove_value_reissue(
+    let (dup_reissue, _) = ha_build_reissue_request_unlocked(
         &mut rng,
-        &gens,
         &pp,
-        &[cred.clone(), cred.clone()],
+        &[&cred, &cred],
         &[],
         100_000,
-        0,
         ctx,
     )
     .unwrap();
     assert!(
-        verify_value_reissue(&gens, &sk, &dup_reissue, ctx).is_err(),
-        "verify_value_reissue MUST reject duplicate nullifiers inside a single proof!"
+        ha_verify_reissue_unlocked(&sk, &dup_reissue, ctx).is_err(),
+        "ha_verify_reissue_unlocked MUST reject duplicate nullifiers inside a single proof!"
     );
 
     // EXPLOIT 4: Unbounded input/output item count (> MAX_KVAC_REISSUE_ITEMS = 16) -> REJECTED!
-    let too_many: Vec<_> = (0..=MAX_KVAC_REISSUE_ITEMS)
-        .map(|_| cred.clone())
-        .collect();
-    assert!(prove_value_reissue(&mut rng, &gens, &pp, &too_many, &[], 50_000, 0, ctx).is_err());
+    let too_many: Vec<_> = (0..=MAX_KVAC_REISSUE_ITEMS).map(|_| &cred).collect();
+    assert!(ha_build_reissue_request_unlocked(&mut rng, &pp, &too_many, &[], 50_000, ctx).is_err());
     let mut forged_many = dup_reissue.clone();
     while forged_many.inputs.len() <= MAX_KVAC_REISSUE_ITEMS {
         forged_many.inputs.push(dup_reissue.inputs[0].clone());
     }
-    assert!(verify_value_reissue(&gens, &sk, &forged_many, ctx).is_err());
+    assert!(ha_verify_reissue_unlocked(&sk, &forged_many, ctx).is_err());
 
-    // EXPLOIT 5: Passing a revealed_m1 input show into hidden ValueReissueProof -> REJECTED!
-    let (rev_show, _) = build_show_presentation(&mut rng, &gens, &pp, &cred, true, None, ctx);
-    let bad_rev_proof = ValueReissueProof {
-        inputs: vec![rev_show],
-        outputs: vec![],
-        agg_bulletproof: None,
+    // EXPLOIT 5: Non-zero `asp_nonce` on unlocked reissue & locked `t_pt` rejected in unlocked ShowDirect!
+    let mut bad_nonce = dup_reissue.clone();
+    bad_nonce.asp_nonce[0] = 1;
+    assert!(ha_verify_reissue_unlocked(&sk, &bad_nonce, ctx).is_err());
+    let mut locked_show = ha_build_show_unlocked(&mut rng, &pp, &cred, ctx).unwrap();
+    assert!(ha_verify_show_direct(&sk, &locked_show, ctx));
+    locked_show.t_pt = Some(Point::GENERATOR);
+    assert!(
+        !ha_verify_show_direct(&sk, &locked_show, ctx),
+        "ha_verify_show_direct must reject injected lock point t_pt when s_delta == 0!"
+    );
+    let bad_empty_proof = HaReissueRequest {
+        asp_nonce: [0u8; 32],
         public_out_sats: 50_000,
-        fee_sats: 0,
+        inputs: vec![],
+        out_commitments: vec![],
+        out_requests: vec![],
+        out_bind_chals: vec![],
+        out_bind_resps: vec![],
+        range_proof: None,
         bal_chal: Scalar::ONE,
-        bal_s_rho: Scalar::ONE,
+        bal_resp: Scalar::ONE,
     };
-    assert!(verify_value_reissue(&gens, &sk, &bad_rev_proof, ctx).is_err());
+    assert!(ha_verify_reissue_unlocked(&sk, &bad_empty_proof, ctx).is_err());
 }
 
 #[test]
@@ -184,14 +185,8 @@ fn test_redteam_ws_ark_hijack_forfeit_forgery_dust_rogue_keys_and_nonce_cancel()
         let vid = rand32(&mut rng);
         let prev_outpoint = OutPoint::new(Txid::from_byte_array(vid), 0);
         let amount_sat = 50_500u64;
-        let ser = Scalar::random(&mut rng);
-        let (val_req, val_st) = create_blind_issue_request::<Secp256k1Group, _>(
-            &mut rng,
-            Scalar::from_u64(50_000),
-            ser,
-            true,
-            &p1_ctx,
-        );
+        let _ser = Scalar::random(&mut rng);
+        let (val_req, val_st, _) = ha_create_blind_issue_request::<Secp256k1Group, _>(&mut rng, 50_000, true, &p1_ctx).unwrap();
         let own_msg = input_attestation_digest(
             &coord.params.digest(),
             &vid,
@@ -222,7 +217,7 @@ fn test_redteam_ws_ark_hijack_forfeit_forgery_dust_rogue_keys_and_nonce_cancel()
             )
             .unwrap();
         let cred =
-            user_verify_and_unblind(&coord.gens, &val_pp, &val_req, &resp, &val_st, &p1_ctx)
+            ha_user_verify_and_unblind_unlocked(&val_pp, &val_req, &resp, &val_st, 50_000, &p1_ctx)
                 .unwrap();
         users.push((vid, owner_secret, owner_pk, cosigner_secret, cosigner_pk, cred));
     }
@@ -234,14 +229,8 @@ fn test_redteam_ws_ark_hijack_forfeit_forgery_dust_rogue_keys_and_nonce_cancel()
         let vid = rand32(&mut rng);
         let prev_outpoint = OutPoint::new(Txid::from_byte_array(vid), 0);
         let amount_sat = 50_500u64;
-        let ser = Scalar::random(&mut rng);
-        let (vr, _) = create_blind_issue_request::<Secp256k1Group, _>(
-            &mut rng,
-            Scalar::from_u64(50_000),
-            ser,
-            true,
-            &p1_ctx,
-        );
+        let _ser = Scalar::random(&mut rng);
+        let (vr, _, _) = ha_create_blind_issue_request::<Secp256k1Group, _>(&mut rng, 50_000, true, &p1_ctx).unwrap();
         let msg = input_attestation_digest(
             &coord.params.digest(),
             &vid,
@@ -277,15 +266,12 @@ fn test_redteam_ws_ark_hijack_forfeit_forgery_dust_rogue_keys_and_nonce_cancel()
     let alice_pk = Point::GENERATOR.smul(Scalar::random(&mut rng));
     let attacker_pk = Point::GENERATOR.smul(Scalar::random(&mut rng));
     let alice_ctx = coord.phase2_context_for_output(alice_pk, test_det_eph(alice_pk));
-    let chg_ser = Scalar::random(&mut rng);
-    let (alice_reissue, _) = prove_value_reissue_compact(
+    let (alice_reissue, _) = ha_build_reissue_request_unlocked(
         &mut rng,
-        &coord.gens,
         &val_pp,
-        &[users[0].5.clone()],
-        &[(20_000, chg_ser)],
+        &[&users[0].5],
+        &[20_000],
         30_000,
-        0,
         &alice_ctx,
     )
     .unwrap();
@@ -299,15 +285,12 @@ fn test_redteam_ws_ark_hijack_forfeit_forgery_dust_rogue_keys_and_nonce_cancel()
     // EXPLOIT 6B: Dust output (< P2A_DUST_SAT) & rogue output pubkeys (±asp_l1_pk) -> REJECTED!
     let dust_pk = Point::GENERATOR.smul(Scalar::random(&mut rng));
     let dust_ctx = coord.phase2_context_for_output(dust_pk, test_det_eph(dust_pk));
-    let dust_ser = Scalar::random(&mut rng);
-    let (dust_reissue, _) = prove_value_reissue_compact(
+    let (dust_reissue, _) = ha_build_reissue_request_unlocked(
         &mut rng,
-        &coord.gens,
         &val_pp,
-        &[users[0].5.clone()],
-        &[(50_000 - (P2A_DUST_SAT - 1), dust_ser)],
+        &[&users[0].5],
+        &[50_000 - (P2A_DUST_SAT - 1)],
         P2A_DUST_SAT - 1,
-        0,
         &dust_ctx,
     )
     .unwrap();
@@ -316,14 +299,12 @@ fn test_redteam_ws_ark_hijack_forfeit_forgery_dust_rogue_keys_and_nonce_cancel()
         .is_err());
     for rogue_out in [Point::IDENTITY, coord.asp_l1_pk, coord.asp_l1_pk.neg()] {
         let rctx = coord.phase2_context_for_output(rogue_out, test_det_eph(rogue_out));
-        let (rr, _) = prove_value_reissue_compact(
+        let (rr, _) = ha_build_reissue_request_unlocked(
             &mut rng,
-            &coord.gens,
             &val_pp,
-            &[users[0].5.clone()],
+            &[&users[0].5],
             &[],
             50_000,
-            0,
             &rctx,
         )
         .unwrap();
@@ -347,7 +328,7 @@ fn test_redteam_ws_ark_hijack_forfeit_forgery_dust_rogue_keys_and_nonce_cancel()
         "Idempotent retry MUST preserve hidden change responses!"
     );
     let mut forged_retry = alice_reissue.clone();
-    forged_retry.bal_s_rho = forged_retry.bal_s_rho.add(Scalar::ONE);
+    forged_retry.bal_resp = forged_retry.bal_resp.add(Scalar::ONE);
     assert!(
         coord
             .register_anonymous_output(&mut rng, &forged_retry, alice_pk, test_det_eph(alice_pk))
@@ -356,14 +337,12 @@ fn test_redteam_ws_ark_hijack_forfeit_forgery_dust_rogue_keys_and_nonce_cancel()
     );
 
     // Duplicate `alice_pk` from User 1 MUST be rejected!
-    let (dup_pk_reissue, _) = prove_value_reissue_compact(
+    let (dup_pk_reissue, _) = ha_build_reissue_request_unlocked(
         &mut rng,
-        &coord.gens,
         &val_pp,
-        &[users[1].5.clone()],
+        &[&users[1].5],
         &[],
         50_000,
-        0,
         &alice_ctx,
     )
     .unwrap();
@@ -374,14 +353,12 @@ fn test_redteam_ws_ark_hijack_forfeit_forgery_dust_rogue_keys_and_nonce_cancel()
     // User 1 registers cleanly under a distinct key
     let bob_pk = Point::GENERATOR.smul(Scalar::random(&mut rng));
     let bob_ctx = coord.phase2_context_for_output(bob_pk, test_det_eph(bob_pk));
-    let (bob_reissue, _) = prove_value_reissue_compact(
+    let (bob_reissue, _) = ha_build_reissue_request_unlocked(
         &mut rng,
-        &coord.gens,
         &val_pp,
-        &[users[1].5.clone()],
+        &[&users[1].5],
         &[],
         50_000,
-        0,
         &bob_ctx,
     )
     .unwrap();
@@ -477,14 +454,8 @@ fn test_redteam_ws_ark_hijack_forfeit_forgery_dust_rogue_keys_and_nonce_cancel()
         let vid = u.0;
         let prev_outpoint = OutPoint::new(Txid::from_byte_array(vid), 0);
         let amount_sat = 50_500u64;
-        let ser = Scalar::random(&mut rng);
-        let (val_req, val_st) = create_blind_issue_request::<Secp256k1Group, _>(
-            &mut rng,
-            Scalar::from_u64(50_000),
-            ser,
-            true,
-            &p1_ctx2,
-        );
+        let _ser = Scalar::random(&mut rng);
+        let (val_req, val_st, _) = ha_create_blind_issue_request::<Secp256k1Group, _>(&mut rng, 50_000, true, &p1_ctx2).unwrap();
         let own_msg = input_attestation_digest(
             &coord2.params.digest(),
             &vid,
@@ -515,21 +486,19 @@ fn test_redteam_ws_ark_hijack_forfeit_forgery_dust_rogue_keys_and_nonce_cancel()
             )
             .unwrap();
         let cred =
-            user_verify_and_unblind(&coord2.gens, &val_pp2, &val_req, &resp, &val_st, &p1_ctx2)
+            ha_user_verify_and_unblind_unlocked(&val_pp2, &val_req, &resp, &val_st, 50_000, &p1_ctx2)
                 .unwrap();
         users2.push((vid, u.1, u.2, u.3, u.4, cred));
     }
     for u in &users2 {
         let out_pk = Point::GENERATOR.smul(Scalar::random(&mut rng));
         let p2_ctx = coord2.phase2_context_for_output(out_pk, test_det_eph(out_pk));
-        let (reissue, _) = prove_value_reissue_compact(
+        let (reissue, _) = ha_build_reissue_request_unlocked(
             &mut rng,
-            &coord2.gens,
             &val_pp2,
-            &[u.5.clone()],
+            &[&u.5],
             &[],
             50_000,
-            0,
             &p2_ctx,
         )
         .unwrap();
@@ -725,7 +694,7 @@ fn test_redteam_ptlc_identity_adaptor_shrincs_128bit_fors_and_frozen_pq_tree() {
 /// - Registering `amount_sat == 0` in `register_anonymous_output` is REJECTED (cannot obtain
 ///   an `OutputInclusionReceipt` for 0 sat and frame an honest ASP with `EquivocationFraudProof`!).
 /// - `reissue_credentials_only` succeeds for `public_out_sats == 0` and returns ONLY
-///   `Vec<BlindIssueResponse>` (ZERO `OutputInclusionReceipt`).
+///   `Vec<HaBlindIssueResponse>` (ZERO `OutputInclusionReceipt`).
 /// - Enforces `fee_sats == 0` in Phase 2 (no plaintext fee fingerprinting), homogeneous
 ///   `params.range_proof_mode`, and strict Phase-1 -> Phase-2 barrier!
 #[test]
@@ -760,14 +729,8 @@ fn test_redteam_pass2_zero_amount_framing_phase_barrier_fee_leak_and_mode_homoge
         let vid = rand32(&mut rng);
         let prev_outpoint = OutPoint::new(Txid::from_byte_array(vid), 0);
         let amount_sat = 100_500u64;
-        let v_ser = Scalar::random(&mut rng);
-        let (vreq, vst) = create_blind_issue_request::<Secp256k1Group, _>(
-            &mut rng,
-            Scalar::from_u64(100_000),
-            v_ser,
-            true,
-            &p1_ctx,
-        );
+        let _v_ser = Scalar::random(&mut rng);
+        let (vreq, vst, _) = ha_create_blind_issue_request::<Secp256k1Group, _>(&mut rng, 100_000, true, &p1_ctx).unwrap();
         let own_msg = input_attestation_digest(
             &coord.params.digest(),
             &vid,
@@ -798,7 +761,7 @@ fn test_redteam_pass2_zero_amount_framing_phase_barrier_fee_leak_and_mode_homoge
             )
             .unwrap();
         creds.push(
-            user_verify_and_unblind(&coord.gens, &val_pp, &vreq, &resp, &vst, &p1_ctx).unwrap(),
+            ha_user_verify_and_unblind_unlocked(&val_pp, &vreq, &resp, &vst, 100_000, &p1_ctx).unwrap(),
         );
     }
 
@@ -814,14 +777,8 @@ fn test_redteam_pass2_zero_amount_framing_phase_barrier_fee_leak_and_mode_homoge
         let vid = rand32(&mut rng);
         let prev_outpoint = OutPoint::new(Txid::from_byte_array(vid), 0);
         let amount_sat = 100_500u64;
-        let v_ser = Scalar::random(&mut rng);
-        let (vreq, _) = create_blind_issue_request::<Secp256k1Group, _>(
-            &mut rng,
-            Scalar::from_u64(100_000),
-            v_ser,
-            true,
-            &p1_ctx,
-        );
+        let _v_ser = Scalar::random(&mut rng);
+        let (vreq, _, _) = ha_create_blind_issue_request::<Secp256k1Group, _>(&mut rng, 100_000, true, &p1_ctx).unwrap();
         let own_msg = input_attestation_digest(
             &coord.params.digest(),
             &vid,
@@ -859,15 +816,11 @@ fn test_redteam_pass2_zero_amount_framing_phase_barrier_fee_leak_and_mode_homoge
     // 1. Attempting to register `public_out_sats == 0` in `register_anonymous_output` MUST FAIL!
     let dummy_pk = Point::GENERATOR.smul(Scalar::random(&mut rng));
     let dummy_ctx = coord.phase2_context_for_output(dummy_pk, test_det_eph(dummy_pk));
-    let zero_s1 = Scalar::random(&mut rng);
-    let zero_s2 = Scalar::random(&mut rng);
-    let (zero_out_reissue, _) = prove_value_reissue_compact(
+    let (zero_out_reissue, _) = ha_build_reissue_request_unlocked(
         &mut rng,
-        &coord.gens,
         &val_pp,
-        &[creds[0].clone()],
-        &[(50_000, zero_s1), (50_000, zero_s2)],
-        0,
+        &[&creds[0]],
+        &[50_000, 50_000],
         0,
         &dummy_ctx,
     )
@@ -899,60 +852,53 @@ fn test_redteam_pass2_zero_amount_framing_phase_barrier_fee_leak_and_mode_homoge
         "OutputInclusionReceipt::verify MUST reject amount_sat < P2A_DUST_SAT!"
     );
 
-    // 2. Non-zero Phase-2 `fee_sats` leak MUST be REJECTED!
-    let pk_fee = Point::GENERATOR.smul(Scalar::random(&mut rng));
-    let ctx_fee = coord.phase2_context_for_output(pk_fee, test_det_eph(pk_fee));
-    let (fee_reissue, _) = prove_value_reissue_compact(
+    // 2. Non-zero `asp_nonce` on unlocked reissue MUST be REJECTED!
+    let pk_nonce = Point::GENERATOR.smul(Scalar::random(&mut rng));
+    let ctx_nonce = coord.phase2_context_for_output(pk_nonce, test_det_eph(pk_nonce));
+    let (mut nonce_reissue, _) = ha_build_reissue_request_unlocked(
         &mut rng,
-        &coord.gens,
         &val_pp,
-        &[creds[0].clone()],
+        &[&creds[0]],
         &[],
-        99_500,
-        500, // forbidden non-zero Phase-2 fee!
-        &ctx_fee,
+        100_000,
+        &ctx_nonce,
     )
     .unwrap();
+    nonce_reissue.asp_nonce[0] = 0x42;
     assert!(
         coord
-            .register_anonymous_output(&mut rng, &fee_reissue, pk_fee, test_det_eph(pk_fee))
+            .register_anonymous_output(&mut rng, &nonce_reissue, pk_nonce, test_det_eph(pk_nonce))
             .is_err(),
-        "Phase-2 coordinator MUST reject fee_sats != 0 to prevent residual fee fingerprinting!"
+        "Phase-2 coordinator MUST reject nonzero asp_nonce on unlocked reissue!"
     );
 
-    // 3. Range-proof mode mismatch (Aos51 in Bulletproof51 round) MUST be REJECTED!
-    let pk_aos = Point::GENERATOR.smul(Scalar::random(&mut rng));
-    let ctx_aos = coord.phase2_context_for_output(pk_aos, test_det_eph(pk_aos));
-    let aos_ser = Scalar::random(&mut rng);
-    let (aos_reissue, _) = prove_value_reissue(
+    // 3. Missing `range_proof` when hidden outputs exist MUST be REJECTED!
+    let pk_norp = Point::GENERATOR.smul(Scalar::random(&mut rng));
+    let ctx_norp = coord.phase2_context_for_output(pk_norp, test_det_eph(pk_norp));
+    let (mut norp_reissue, _) = ha_build_reissue_request_unlocked(
         &mut rng,
-        &coord.gens,
         &val_pp,
-        &[creds[0].clone()],
-        &[(50_000, aos_ser)],
+        &[&creds[0]],
+        &[50_000],
         50_000,
-        0,
-        &ctx_aos,
+        &ctx_norp,
     )
     .unwrap();
+    norp_reissue.range_proof = None;
     assert!(
         coord
-            .register_anonymous_output(&mut rng, &aos_reissue, pk_aos, test_det_eph(pk_aos))
+            .register_anonymous_output(&mut rng, &norp_reissue, pk_norp, test_det_eph(pk_norp))
             .is_err(),
-        "Phase-2 coordinator MUST enforce homogeneous params.range_proof_mode!"
+        "Phase-2 coordinator MUST require AggregatedBulletproof51 whenever hidden outputs exist!"
     );
 
     // 4. `reissue_credentials_only` succeeds for `public_out_sats == 0` with ZERO receipt!
     let cred_only_ctx = coord.phase2_context();
-    let co_s1 = Scalar::random(&mut rng);
-    let co_s2 = Scalar::random(&mut rng);
-    let (cred_only_reissue, cred_only_states) = prove_value_reissue_compact(
+    let (cred_only_reissue, cred_only_states) = ha_build_reissue_request_unlocked(
         &mut rng,
-        &coord.gens,
         &val_pp,
-        &[creds[0].clone()],
-        &[(60_000, co_s1), (40_000, co_s2)],
-        0,
+        &[&creds[0]],
+        &[60_000, 40_000],
         0,
         &cred_only_ctx,
     )
@@ -972,25 +918,23 @@ fn test_redteam_pass2_zero_amount_framing_phase_barrier_fee_leak_and_mode_homoge
     );
 
     // Unblind one of the split credentials (60,000 sat) and register a real anonymous output!
-    let split_cred = user_verify_and_unblind(
-        &coord.gens,
+    let split_cred = ha_user_verify_and_unblind_unlocked(
         &val_pp,
-        &cred_only_reissue.outputs[0].issue_req,
+        &cred_only_reissue.out_requests[0],
         &resps[0],
         &cred_only_states[0],
-        &cred_only_ctx,
+        60_000,
+        &ha_reissue_output_ctx(&cred_only_ctx, 0),
     )
     .unwrap();
     let out_pk = Point::GENERATOR.smul(Scalar::random(&mut rng));
     let out_ctx = coord.phase2_context_for_output(out_pk, test_det_eph(out_pk));
-    let (spend_split, _) = prove_value_reissue_compact(
+    let (spend_split, _) = ha_build_reissue_request_unlocked(
         &mut rng,
-        &coord.gens,
         &val_pp,
-        &[split_cred],
+        &[&split_cred],
         &[],
         60_000,
-        0,
         &out_ctx,
     )
     .unwrap();
@@ -1011,7 +955,7 @@ fn test_redteam_pass2_round_params_commits_antidos_key_and_rejects_rogue() {
     let gens = KvacGens::<Secp256k1Group>::standard();
     let asp_sk = Scalar::random(&mut rng);
     let signer = Bip340SchnorrSigner::from_secret(asp_sk);
-    let antidos_sk = IssuerSecretKey::<Secp256k1Group>::random(&mut rng);
+    let antidos_sk = HaIssuerSecretKey::<Secp256k1Group>::random(&mut rng);
     let expected_ad_pp = antidos_sk.public_params(&gens);
 
     let mut coord = WsArkCoordinator::<Secp256k1Group, _>::new_with_antidos_key(
@@ -1024,7 +968,6 @@ fn test_redteam_pass2_round_params_commits_antidos_key_and_rejects_rogue() {
         900_000,
         2,
         LockMode::PtlcAdaptor,
-        RangeProofMode::Bulletproof51,
         asp_sk,
         signer,
         antidos_sk,
@@ -1035,9 +978,8 @@ fn test_redteam_pass2_round_params_commits_antidos_key_and_rejects_rogue() {
     assert_eq!(coord.params.antidos_kvac_params.x1_pub, expected_ad_pp.x1_pub);
     assert_eq!(coord.params.antidos_kvac_params.x2_pub, expected_ad_pp.x2_pub);
     assert_eq!(coord.params.antidos_epoch, 42);
-    assert_eq!(coord.params.range_proof_mode, RangeProofMode::Bulletproof51);
 
-    // Tampering with `antidos_kvac_params`, `antidos_epoch`, or `range_proof_mode` breaks ASP sig!
+    // Tampering with `antidos_kvac_params` or `antidos_epoch` breaks ASP sig!
     let mut bad_ad_pp = coord.params.clone();
     bad_ad_pp.antidos_kvac_params.x1_pub = bad_ad_pp.antidos_kvac_params.x1_pub.add(Point::GENERATOR);
     assert!(!bad_ad_pp.verify_asp_sig::<Bip340SchnorrSigner>());
@@ -1045,10 +987,6 @@ fn test_redteam_pass2_round_params_commits_antidos_key_and_rejects_rogue() {
     let mut bad_ad_epoch = coord.params.clone();
     bad_ad_epoch.antidos_epoch += 1;
     assert!(!bad_ad_epoch.verify_asp_sig::<Bip340SchnorrSigner>());
-
-    let mut bad_mode = coord.params.clone();
-    bad_mode.range_proof_mode = RangeProofMode::Aos51;
-    assert!(!bad_mode.verify_asp_sig::<Bip340SchnorrSigner>());
 
     // Register a Phase-1 input requesting an Anti-DoS ticket; honest key succeeds, rogue key fails!
     let p1_ctx = coord.phase1_context();
@@ -1059,22 +997,10 @@ fn test_redteam_pass2_round_params_commits_antidos_key_and_rejects_rogue() {
     let vid = rand32(&mut rng);
     let prev_outpoint = OutPoint::new(Txid::from_byte_array(vid), 0);
     let amount_sat = 50_500u64;
-    let v_ser = Scalar::random(&mut rng);
-    let (vreq, _) = create_blind_issue_request::<Secp256k1Group, _>(
-        &mut rng,
-        Scalar::from_u64(50_000),
-        v_ser,
-        true,
-        &p1_ctx,
-    );
-    let ad_ser = Scalar::random(&mut rng);
-    let (ad_req, ad_st) = create_blind_issue_request::<Secp256k1Group, _>(
-        &mut rng,
-        Scalar::from_u64(coord.params.antidos_epoch),
-        ad_ser,
-        true,
-        &ad_ctx,
-    );
+    let _v_ser = Scalar::random(&mut rng);
+    let (vreq, _, _) = ha_create_blind_issue_request::<Secp256k1Group, _>(&mut rng, 50_000, true, &p1_ctx).unwrap();
+    let _ad_ser = Scalar::random(&mut rng);
+    let (ad_req, ad_st, _) = ha_create_blind_issue_request::<Secp256k1Group, _>(&mut rng, coord.params.antidos_epoch, true, &ad_ctx).unwrap();
     let anti_dos_reqs = vec![ad_req.clone()];
     let own_msg = input_attestation_digest(
         &coord.params.digest(),
@@ -1107,27 +1033,27 @@ fn test_redteam_pass2_round_params_commits_antidos_key_and_rejects_rogue() {
         .unwrap();
 
     // Client verifies strictly against committed `coord.params.antidos_kvac_params` -> PASS!
-    user_verify_and_unblind(
-        &coord.gens,
+    ha_user_verify_and_unblind_unlocked(
         &coord.params.antidos_kvac_params,
         &ad_req,
         &ad_resps[0],
         &ad_st,
+        coord.params.antidos_epoch,
         &ad_ctx,
     )
     .expect("honest Anti-DoS ticket MUST verify against signed RoundParams.antidos_kvac_params");
 
     // Rogue ASP secretly tries to tag this user with a per-user `rogue_ad_sk` -> REJECTED!
-    let rogue_ad_sk = IssuerSecretKey::<Secp256k1Group>::random(&mut rng);
+    let rogue_ad_sk = HaIssuerSecretKey::<Secp256k1Group>::random(&mut rng);
     let rogue_ad_resp =
-        issuer_blind_issue(&mut rng, &coord.gens, &rogue_ad_sk, &ad_req, &ad_ctx).unwrap();
+        ha_issuer_blind_issue_unlocked(&mut rng, &rogue_ad_sk, &ad_req, &ad_ctx).unwrap();
     assert!(
-        user_verify_and_unblind(
-            &coord.gens,
+        ha_user_verify_and_unblind_unlocked(
             &coord.params.antidos_kvac_params,
             &ad_req,
             &rogue_ad_resp,
             &ad_st,
+            coord.params.antidos_epoch,
             &ad_ctx,
         )
         .is_err(),
@@ -1177,14 +1103,8 @@ fn test_redteam_pass2_bip327_nonce_cancellation_dos_and_signed_blame_abort() {
         let vid = rand32(&mut rng);
         let prev_outpoint = OutPoint::new(Txid::from_byte_array(vid), 0);
         let amount_sat = 50_500u64;
-        let v_ser = Scalar::random(&mut rng);
-        let (vreq, vst) = create_blind_issue_request::<Secp256k1Group, _>(
-            &mut rng,
-            Scalar::from_u64(50_000),
-            v_ser,
-            true,
-            &p1_ctx,
-        );
+        let _v_ser = Scalar::random(&mut rng);
+        let (vreq, vst, _) = ha_create_blind_issue_request::<Secp256k1Group, _>(&mut rng, 50_000, true, &p1_ctx).unwrap();
         let own_msg = input_attestation_digest(
             &coord.params.digest(),
             &vid,
@@ -1215,21 +1135,19 @@ fn test_redteam_pass2_bip327_nonce_cancellation_dos_and_signed_blame_abort() {
             )
             .unwrap();
         let cred =
-            user_verify_and_unblind(&coord.gens, &val_pp, &vreq, &resp, &vst, &p1_ctx).unwrap();
+            ha_user_verify_and_unblind_unlocked(&val_pp, &vreq, &resp, &vst, 50_000, &p1_ctx).unwrap();
         users.push((vid, c_sk, c_pk, cred));
     }
 
     for u in &users {
         let out_pk = Point::GENERATOR.smul(Scalar::random(&mut rng));
         let p2_ctx = coord.phase2_context_for_output(out_pk, test_det_eph(out_pk));
-        let (reissue, _) = prove_value_reissue_compact(
+        let (reissue, _) = ha_build_reissue_request_unlocked(
             &mut rng,
-            &coord.gens,
             &val_pp,
-            &[u.3.clone()],
+            &[&u.3],
             &[],
             50_000,
-            0,
             &p2_ctx,
         )
         .unwrap();
@@ -1333,14 +1251,8 @@ fn test_redteam_pass2_bip327_nonce_cancellation_dos_and_signed_blame_abort() {
             let o_pk = Point::GENERATOR.smul(o_sk);
             let prev_outpoint = OutPoint::new(Txid::from_byte_array(u.0), 0);
             let amount_sat = 50_500u64;
-            let v_ser = Scalar::random(&mut rng);
-            let (vreq, vst) = create_blind_issue_request::<Secp256k1Group, _>(
-                &mut rng,
-                Scalar::from_u64(50_000),
-                v_ser,
-                true,
-                &p1_ctx_b,
-            );
+            let _v_ser = Scalar::random(&mut rng);
+            let (vreq, vst, _) = ha_create_blind_issue_request::<Secp256k1Group, _>(&mut rng, 50_000, true, &p1_ctx_b).unwrap();
             let own_msg = input_attestation_digest(
                 &coord_b.params.digest(),
                 &u.0,
@@ -1371,21 +1283,19 @@ fn test_redteam_pass2_bip327_nonce_cancellation_dos_and_signed_blame_abort() {
                 )
                 .unwrap();
             creds_b.push(
-                user_verify_and_unblind(&coord_b.gens, &val_pp_b, &vreq, &resp, &vst, &p1_ctx_b)
+                ha_user_verify_and_unblind_unlocked(&val_pp_b, &vreq, &resp, &vst, 50_000, &p1_ctx_b)
                     .unwrap(),
             );
         }
         for cred in &creds_b {
             let out_pk = Point::GENERATOR.smul(Scalar::random(&mut rng));
             let p2_ctx = coord_b.phase2_context_for_output(out_pk, test_det_eph(out_pk));
-            let (reissue, _) = prove_value_reissue_compact(
+            let (reissue, _) = ha_build_reissue_request_unlocked(
                 &mut rng,
-                &coord_b.gens,
                 &val_pp_b,
-                std::slice::from_ref(cred),
+                &[cred],
                 &[],
                 50_000,
-                0,
                 &p2_ctx,
             )
             .unwrap();
@@ -1666,7 +1576,7 @@ fn test_redteam_pass2_ptlc_3leaf_no_theft_backdoor_and_zero_hash_opcodes() {
 
 /// Audit Regression #5:
 /// `AggregatedBulletproof51` (`m ∈ {1, 2, 4}`, including `k = 3` padded) passes honest values,
-/// rejects inflation/tampering, and integrates cleanly into `ValueReissueProof` & `WsArkCoordinator`!
+/// rejects inflation/tampering, and integrates cleanly into `HaReissueRequest` & `WsArkCoordinator`!
 #[test]
 fn test_redteam_pass2_aggregated_bulletproof51_m1_m2_m4_and_ws_ark_mode() {
     let mut rng = StdRng::seed_from_u64(0xA005_2026);
@@ -1727,7 +1637,7 @@ fn test_redteam_pass2_aggregated_bulletproof51_m1_m2_m4_and_ws_ark_mode() {
     // Full `WsArkCoordinator` configured with `RangeProofMode::AggregatedBulletproof51`!
     let asp_sk = Scalar::random(&mut rng);
     let signer = Bip340SchnorrSigner::from_secret(asp_sk);
-    let ad_sk = IssuerSecretKey::<Secp256k1Group>::random(&mut rng);
+    let ad_sk = HaIssuerSecretKey::<Secp256k1Group>::random(&mut rng);
     let mut coord = WsArkCoordinator::<Secp256k1Group, _>::new_with_antidos_key(
         &mut rng,
         4005,
@@ -1738,7 +1648,6 @@ fn test_redteam_pass2_aggregated_bulletproof51_m1_m2_m4_and_ws_ark_mode() {
         900_000,
         1,
         LockMode::PtlcAdaptor,
-        RangeProofMode::AggregatedBulletproof51,
         asp_sk,
         signer,
         ad_sk,
@@ -1752,14 +1661,8 @@ fn test_redteam_pass2_aggregated_bulletproof51_m1_m2_m4_and_ws_ark_mode() {
     let vid = rand32(&mut rng);
     let prev_outpoint = OutPoint::new(Txid::from_byte_array(vid), 0);
     let amount_sat = 200_500u64;
-    let v_ser = Scalar::random(&mut rng);
-    let (vreq, vst) = create_blind_issue_request::<Secp256k1Group, _>(
-        &mut rng,
-        Scalar::from_u64(200_000),
-        v_ser,
-        true,
-        &p1_ctx,
-    );
+    let _v_ser = Scalar::random(&mut rng);
+    let (vreq, vst, _) = ha_create_blind_issue_request::<Secp256k1Group, _>(&mut rng, 200_000, true, &p1_ctx).unwrap();
     let own_msg = input_attestation_digest(
         &coord.params.digest(),
         &vid,
@@ -1790,27 +1693,21 @@ fn test_redteam_pass2_aggregated_bulletproof51_m1_m2_m4_and_ws_ark_mode() {
         )
         .unwrap();
     let cred =
-        user_verify_and_unblind(&coord.gens, &val_pp, &vreq, &resp, &vst, &p1_ctx).unwrap();
+        ha_user_verify_and_unblind_unlocked(&val_pp, &vreq, &resp, &vst, 200_000, &p1_ctx).unwrap();
 
     // Split 200,000 sat into 4 hidden change creds (m=4 -> 820 B aggregated proof!) + 50,000 public!
     let out_pk = Point::GENERATOR.smul(Scalar::random(&mut rng));
     let p2_ctx = coord.phase2_context_for_output(out_pk, test_det_eph(out_pk));
-    let s_a = Scalar::random(&mut rng);
-    let s_b = Scalar::random(&mut rng);
-    let s_c = Scalar::random(&mut rng);
-    let s_d = Scalar::random(&mut rng);
-    let (agg_reissue, _) = prove_value_reissue_aggregated(
+    let (agg_reissue, _) = ha_build_reissue_request_unlocked(
         &mut rng,
-        &coord.gens,
         &val_pp,
-        &[cred],
-        &[(20_000, s_a), (30_000, s_b), (40_000, s_c), (60_000, s_d)],
+        &[&cred],
+        &[20_000, 30_000, 40_000, 60_000],
         50_000,
-        0,
         &p2_ctx,
     )
     .unwrap();
-    assert_eq!(agg_reissue.agg_bulletproof.as_ref().unwrap().to_bytes().len(), 820);
+    assert_eq!(agg_reissue.range_proof.as_ref().unwrap().to_bytes().len(), 820);
     let (rcpt, chg_resps) = coord
         .register_anonymous_output(&mut rng, &agg_reissue, out_pk, test_det_eph(out_pk))
         .unwrap();

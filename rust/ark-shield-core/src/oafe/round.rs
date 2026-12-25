@@ -2,36 +2,44 @@
 //!
 //! Enforces:
 //! - `OAFE-Expiry-Guard` with `checked_add` overflow safety across every old VTXO's `exit_delta`,
-//! - `OAFE-Single-Root-Forfeit` (checked in `ha_kvac::check_single_root_batch`),
+//! - `OAFE-Single-Root-Forfeit` (checked in `kvac::check_single_root_batch`),
+//! - signed `RoundParams/v6` (committing both value & Anti-DoS `HaIssuerPublicParams`),
+//! - `OutputInclusionReceipt` (`OutputReceipt/v3`) & `Proposal/v4` signing for `EquivocationFraudProof`,
+//! - unlocked epoch-scoped `AntiDosPresentation` (`314 B`) issuance & single-use spend tracking,
 //! - stateful single-use `pending_reissue_nonces` for Phase 2a,
 //! - ASP-first BIP-327 2-nonce MuSig2 adaptor forfeits using `crate::ptlc` (binding `Y_batch` into
 //!   `"BarkShield/MuSig2Adaptor/noncecoef/v1"`, consuming `MuSig2SecNonce` by value immediately in Step 1,
 //!   and atomically checking exact `user_nonces == stored_user_nonces` in Step 2),
 //! - `ForfeitWalEntry` storing `crate::ptlc::AdaptorPreSig` for deterministic on-chain `y_batch` extraction,
-//! - `Drop` zeroization of `asp_sk`, `issuer_sk`, and `BatchState::y_batch`.
+//! - `Drop` zeroization of `asp_sk`, `issuer_sk`, `antidos_sk`, and `BatchState::y_batch`.
 
 use std::collections::{HashMap, HashSet};
 
 use bitcoin::secp256k1::schnorr;
-use bitcoin::{OutPoint, ScriptBuf};
+use bitcoin::{OutPoint, ScriptBuf, Txid};
 use rand::RngCore;
 use zeroize::Zeroize;
 
 use crate::group_trait::CurvePoint;
-use crate::kvac::KvacGens;
-use crate::oafe::ha_kvac::{
-    ha_build_show_direct, ha_create_blind_issue_request, ha_issuer_blind_issue, ha_process_reissue,
-    ha_user_verify_and_unblind, ha_verify_show_direct, HaBlindIssueRequest, HaBlindIssueResponse,
-    HaCredential, HaIssuerPublicParams, HaIssuerSecretKey, HaShowDirect, OafeReissueRequest,
+use crate::kvac::{
+    ha_build_show_direct, ha_create_blind_issue_request, ha_issuer_blind_issue,
+    ha_issuer_blind_issue_unlocked, ha_process_reissue, ha_user_verify_and_unblind,
+    ha_verify_show_direct, AntiDosPresentation, HaBlindIssueRequest, HaBlindIssueResponse,
+    HaCredential, HaIssuerPublicParams, HaIssuerSecretKey, HaShowDirect, KvacGens,
+    OafeReissueRequest,
 };
 use crate::oafe::tx::{asp_sign_all_leaf_adaptors, HarkAdaptorLeafPolicy, OldVtxo};
 use crate::ptlc::{
     adaptor_complete, adaptor_extract, adaptor_partial_agg, adaptor_partial_sign,
-    adaptor_partial_verify, verify_bip340_with_libsecp256k1, AdaptorPreSig, MuSig2PubNonce,
-    MuSig2SecNonce,
+    adaptor_partial_verify, verify_bip340_with_libsecp256k1, AdaptorPreSig, LockMode,
+    MuSig2PubNonce, MuSig2SecNonce,
 };
 use crate::secp_group::{tagged_hash, Point, Scalar, Secp256k1Group, VALUE_BOUND};
-use crate::ws_ark::P2TR_DUST_SAT;
+use crate::signer::{Bip340SchnorrSigner, ReceiptSigner};
+use crate::ws_ark::{
+    proposal_digest, AnonOutputSpec, OutputInclusionReceipt, RoundParams,
+    DEFAULT_VTXO_EXIT_DELTA, DEFAULT_WAKEUP_PREFIX_BITS, P2TR_DUST_SAT,
+};
 
 /// Enforce `OAFE-Expiry-Guard` with `checked_add` overflow safety:
 /// - `cur_height + max(exit_delta, v.exit_delta) + safety_margin < v.expiry_old`
@@ -106,46 +114,161 @@ impl Drop for BatchState {
 
 type PendingSessionEntry = (Vec<MuSig2PubNonce>, Vec<MuSig2PubNonce>, Vec<Scalar>);
 
-/// Round-scoped `HA-KVAC` OAFE Coordinator (ASP).
-pub struct OafeCoordinator {
+/// Round-scoped `HA-KVAC` OAFE Coordinator (ASP) with signed `RoundParams/v6`,
+/// `OutputInclusionReceipt` / `Proposal/v4` equivocation accountability, and unified unlocked
+/// `AntiDosPresentation` support.
+pub struct OafeCoordinator<S: ReceiptSigner = Bip340SchnorrSigner> {
     pub asp_sk: Scalar,
     pub asp_pk: Point,
     pub issuer_sk: HaIssuerSecretKey<Secp256k1Group>,
     pub issuer_pp: HaIssuerPublicParams<Secp256k1Group>,
+    pub antidos_sk: HaIssuerSecretKey<Secp256k1Group>,
+    pub antidos_pp: HaIssuerPublicParams<Secp256k1Group>,
+    pub receipt_signer: S,
+    pub params: RoundParams<Secp256k1Group>,
     pub round_ctx: Vec<u8>,
     pub spent_nullifiers: HashSet<Vec<u8>>,
+    pub spent_antidos_nfs: HashSet<Vec<u8>>,
     pub pending_reissue_nonces: HashSet<[u8; 32]>,
     pub registered_inputs: HashSet<OutPoint>,
+    pub registered_outputs: Vec<AnonOutputSpec>,
+    pub registered_adaptor_pts: Vec<Point>,
+    registered_output_pks: HashSet<[u8; 33]>,
+    registered_ephemeral_pks: HashSet<[u8; 33]>,
     pub batches: HashMap<[u8; 32], BatchState>,
     /// Stored strictly without secret nonces (`MuSig2SecNonce` is moved & zeroized inside Step 1).
     pub pending_sessions: HashMap<[u8; 32], PendingSessionEntry>,
 }
 
-impl Drop for OafeCoordinator {
+impl<S: ReceiptSigner> Drop for OafeCoordinator<S> {
     fn drop(&mut self) {
         self.asp_sk.zeroize();
     }
 }
 
-impl OafeCoordinator {
+impl OafeCoordinator<Bip340SchnorrSigner> {
+    /// Construct a default `Bip340SchnorrSigner`-backed `OafeCoordinator` with signed `RoundParams/v6`.
     pub fn new<R: RngCore>(rng: &mut R, round_id: &[u8]) -> Self {
         let asp_sk = Scalar::random(rng);
+        let receipt_signer = Bip340SchnorrSigner::random(rng);
+        Self::new_with_signer(
+            rng,
+            1,
+            1,
+            1,
+            0,
+            0,
+            2_000,
+            DEFAULT_VTXO_EXIT_DELTA,
+            DEFAULT_WAKEUP_PREFIX_BITS,
+            1,
+            asp_sk,
+            receipt_signer,
+            round_id,
+        )
+        .expect("fresh Bip340SchnorrSigner must sign RoundParams/v6")
+    }
+}
+
+impl<S: ReceiptSigner> OafeCoordinator<S> {
+    /// Full parameterized fallible constructor committing value & Anti-DoS `HaIssuerPublicParams`
+    /// inside signed `RoundParams/v6` (`LockMode::PtlcAdaptor`).
+    #[allow(clippy::too_many_arguments)]
+    pub fn new_with_signer<R: RngCore>(
+        rng: &mut R,
+        round_id: u64,
+        epoch: u64,
+        antidos_epoch: u64,
+        fee_per_input_sat: u64,
+        ppm_per_1000_blocks: u64,
+        expiry_height: u32,
+        vtxo_exit_delta: u16,
+        wakeup_prefix_bits: u8,
+        min_anon_set: usize,
+        asp_sk: Scalar,
+        mut receipt_signer: S,
+        round_ctx: &[u8],
+    ) -> Result<Self, &'static str> {
+        if asp_sk.is_zero() {
+            return Err("OafeCoordinator asp_sk cannot be zero");
+        }
+        if vtxo_exit_delta == 0 {
+            return Err("RoundParams vtxo_exit_delta must be non-zero");
+        }
+        if !matches!(wakeup_prefix_bits, 6 | 8 | 10 | 12) {
+            return Err("RoundParams wakeup_prefix_bits must be one of {6, 8, 10, 12}");
+        }
         let asp_pk = Point::GENERATOR.smul(asp_sk);
         let issuer_sk = HaIssuerSecretKey::<Secp256k1Group>::random(rng);
+        let antidos_sk = HaIssuerSecretKey::<Secp256k1Group>::random(rng);
         let gens = KvacGens::<Secp256k1Group>::standard();
         let issuer_pp = issuer_sk.public_params(&gens);
-        Self {
+        let antidos_pp = antidos_sk.public_params(&gens);
+        let mut params = RoundParams {
+            round_id,
+            attempt_seq: 0,
+            epoch,
+            antidos_epoch,
+            fee_per_input_sat,
+            ppm_per_1000_blocks,
+            expiry_height,
+            vtxo_exit_delta,
+            wakeup_prefix_bits,
+            min_anon_set,
+            lock_mode: LockMode::PtlcAdaptor,
+            kvac_params: issuer_pp,
+            antidos_kvac_params: antidos_pp,
+            signer_scheme: receipt_signer.scheme_id(),
+            asp_receipt_pk: receipt_signer.public_key_bytes(),
+            asp_sig: Vec::new(),
+        };
+        let digest = params.digest();
+        params.asp_sig = receipt_signer.try_sign_digest(rng, &digest)?;
+        Ok(Self {
             asp_sk,
             asp_pk,
             issuer_sk,
             issuer_pp,
-            round_ctx: round_id.to_vec(),
+            antidos_sk,
+            antidos_pp,
+            receipt_signer,
+            params,
+            round_ctx: round_ctx.to_vec(),
             spent_nullifiers: HashSet::new(),
+            spent_antidos_nfs: HashSet::new(),
             pending_reissue_nonces: HashSet::new(),
             registered_inputs: HashSet::new(),
+            registered_outputs: Vec::new(),
+            registered_adaptor_pts: Vec::new(),
+            registered_output_pks: HashSet::new(),
+            registered_ephemeral_pks: HashSet::new(),
             batches: HashMap::new(),
             pending_sessions: HashMap::new(),
+        })
+    }
+
+    /// Issue an unlocked epoch-scoped Anti-DoS ticket (`lock_point = None`) under `antidos_sk`.
+    pub fn issue_antidos_ticket<R: RngCore>(
+        &mut self,
+        rng: &mut R,
+        req: &HaBlindIssueRequest<Secp256k1Group>,
+        expected_epoch: u64,
+        ctx: &[u8],
+    ) -> Result<HaBlindIssueResponse<Secp256k1Group>, &'static str> {
+        if req.revealed_m1 != Some(Scalar::from_u64(expected_epoch)) {
+            return Err("anti-DoS epoch mismatch");
         }
+        ha_issuer_blind_issue_unlocked(rng, &self.antidos_sk, req, ctx)
+    }
+
+    /// Verify and atomically spend an unlocked epoch-scoped `AntiDosPresentation` (`314 B` wire).
+    pub fn verify_and_spend_antidos(
+        &mut self,
+        pres: &AntiDosPresentation<Secp256k1Group>,
+        current_epoch: u64,
+    ) -> Result<Vec<u8>, &'static str> {
+        pres.verify(&self.antidos_sk, current_epoch, &mut self.spent_antidos_nfs)?;
+        Ok(pres.show.nullifier.to_compressed_vec())
     }
 
     /// Phase 1: Register a batch of `m >= 1` old VTXOs under one shared `Y_batch` and issue
@@ -201,7 +324,7 @@ impl OafeCoordinator {
             rng,
             &self.issuer_sk,
             req,
-            y_pt,
+            Some(y_pt),
             Some(y_batch),
             &self.round_ctx,
         ) {
@@ -261,12 +384,15 @@ impl OafeCoordinator {
         Ok(resps)
     }
 
-    /// Phase 2b: Verify a direct anonymous output registration (`reveal_m1 = true`)
+    /// Phase 2b: Verify a locked direct anonymous output registration (`reveal_m1 = true`)
     /// and insert its nullifier atomically.
     pub fn phase2b_accept_direct(
         &mut self,
         proof: &HaShowDirect<Secp256k1Group>,
     ) -> Result<(), &'static str> {
+        if proof.t_pt.is_none() {
+            return Err("OAFE Phase-2b requires locked ShowDirect (t_pt = Some)");
+        }
         if proof.m1_sats < P2TR_DUST_SAT || proof.m1_sats >= VALUE_BOUND {
             return Err("ShowDirect output amount out of valid non-dust range");
         }
@@ -279,6 +405,97 @@ impl OafeCoordinator {
         }
         self.spent_nullifiers.insert(nf_bytes);
         Ok(())
+    }
+
+    /// Phase 2b (with equivocation accountability): Verify a locked `HaShowDirect` proof, sign an
+    /// `OutputInclusionReceipt` (`OutputReceipt/v3`) BEFORE mutating round state (safe on
+    /// stateful signer exhaustion), and record `(AnonOutputSpec, adaptor_pt)` for Phase 3.
+    pub fn phase2b_register_output<R: RngCore>(
+        &mut self,
+        rng: &mut R,
+        proof: &HaShowDirect<Secp256k1Group>,
+        output_pubkey: Point,
+        ephemeral_pk: Point,
+    ) -> Result<OutputInclusionReceipt, &'static str> {
+        let Some(adaptor_pt) = proof.t_pt else {
+            return Err("OAFE Phase-2b requires locked ShowDirect (t_pt = Some)");
+        };
+        if proof.m1_sats < P2TR_DUST_SAT || proof.m1_sats >= VALUE_BOUND {
+            return Err("ShowDirect output amount out of valid non-dust range");
+        }
+        if output_pubkey.is_identity()
+            || output_pubkey == self.asp_pk
+            || output_pubkey == self.asp_pk.neg()
+        {
+            return Err("invalid or rogue output pubkey");
+        }
+        if ephemeral_pk.is_identity()
+            || ephemeral_pk == self.asp_pk
+            || ephemeral_pk == self.asp_pk.neg()
+        {
+            return Err("invalid or rogue ephemeral stealth pubkey");
+        }
+        let out_c = output_pubkey.to_compressed_bytes();
+        let out_neg_c = output_pubkey.neg().to_compressed_bytes();
+        if self.registered_output_pks.contains(&out_c)
+            || self.registered_output_pks.contains(&out_neg_c)
+        {
+            return Err("duplicate or negated output pubkey");
+        }
+        let eph_c = ephemeral_pk.to_compressed_bytes();
+        let eph_neg_c = ephemeral_pk.neg().to_compressed_bytes();
+        if self.registered_ephemeral_pks.contains(&eph_c)
+            || self.registered_ephemeral_pks.contains(&eph_neg_c)
+        {
+            return Err("duplicate or negated ephemeral stealth pubkey");
+        }
+        let nf_bytes = proof.nullifier.to_compressed_vec();
+        if self.spent_nullifiers.contains(&nf_bytes) {
+            return Err("duplicate nullifier (double spend rejected)");
+        }
+        if !ha_verify_show_direct(&self.issuer_sk, proof, &self.round_ctx) {
+            return Err("invalid HA-KVAC ShowDirect proof");
+        }
+        let output = AnonOutputSpec {
+            output_pubkey,
+            amount_sat: proof.m1_sats,
+            ephemeral_pk,
+        };
+        let mut receipt = OutputInclusionReceipt {
+            round_id: self.params.round_id,
+            attempt_seq: self.params.attempt_seq,
+            output: output.clone(),
+            idempotency_nf: nf_bytes.clone(),
+            asp_sig: Vec::new(),
+        };
+        let digest = receipt.digest();
+        receipt.asp_sig = self.receipt_signer.try_sign_digest(rng, &digest)?;
+
+        self.spent_nullifiers.insert(nf_bytes);
+        self.registered_output_pks.insert(out_c);
+        self.registered_ephemeral_pks.insert(eph_c);
+        self.registered_outputs.push(output);
+        self.registered_adaptor_pts.push(adaptor_pt);
+        Ok(receipt)
+    }
+
+    /// Sign a `Proposal/v4` commitment binding `(round_id, attempt_seq, tx_round_txid,
+    /// vtxo_tree_root_txid, registered_outputs)` so any omitted receipted output yields a
+    /// publicly verifiable `EquivocationFraudProof`.
+    pub fn phase3_publish_proposal<R: RngCore>(
+        &mut self,
+        rng: &mut R,
+        tx_round_txid: Txid,
+        vtxo_tree_root_txid: Txid,
+    ) -> Result<Vec<u8>, &'static str> {
+        let digest = proposal_digest(
+            self.params.round_id,
+            self.params.attempt_seq,
+            tx_round_txid,
+            vtxo_tree_root_txid,
+            &self.registered_outputs,
+        );
+        self.receipt_signer.try_sign_digest(rng, &digest)
     }
 
     /// Phase 3: Publish single-signer BIP-340 adaptor pre-signatures for ALL `M` leaves publicly.
@@ -428,9 +645,9 @@ impl Drop for OafeUserRun {
 }
 
 /// Execute Phases 1 and 2b for a single user batch (used by tests, vectors, and `bench_oafe`).
-pub fn run_user_phase1_and_2b<R: RngCore>(
+pub fn run_user_phase1_and_2b<S: ReceiptSigner, R: RngCore>(
     rng: &mut R,
-    coord: &mut OafeCoordinator,
+    coord: &mut OafeCoordinator<S>,
     old_vtxos: Vec<OldVtxo>,
     user_sk: Scalar,
     expiry_new: u32,
@@ -462,12 +679,13 @@ pub fn run_user_phase1_and_2b<R: RngCore>(
     let (show, alpha_out, beta_out) =
         ha_build_show_direct(rng, &coord.issuer_pp, &cred, &coord.round_ctx)?;
     coord.phase2b_accept_direct(&show)?;
+    let adaptor_pt = show.t_pt.ok_or("missing locked t_pt in ShowDirect")?;
     let leaf = HarkAdaptorLeafPolicy::new(
         Point::GENERATOR.smul(user_sk),
         coord.asp_pk,
         expiry_new,
         total_sat,
-        show.t_pt,
+        adaptor_pt,
     )?;
     Ok(OafeUserRun {
         cred,
@@ -480,8 +698,6 @@ pub fn run_user_phase1_and_2b<R: RngCore>(
     })
 }
 
-/// Execute Phase 4 (ASP-first MuSig2 adaptor forfeits + WAL persistence) for a user batch.
-#[allow(clippy::too_many_arguments)]
 /// Outcome returned by [`run_user_phase4_forfeit`]: `(wal_entries, forfeit_sigs, optional_y_batch)`.
 pub type Phase4ForfeitOutcome = (
     Vec<ForfeitWalEntry>,
@@ -489,10 +705,11 @@ pub type Phase4ForfeitOutcome = (
     Option<Scalar>,
 );
 
+/// Execute Phase 4 (ASP-first MuSig2 adaptor forfeits + WAL persistence) for a user batch.
 #[allow(clippy::too_many_arguments)]
-pub fn run_user_phase4_forfeit<R: RngCore>(
+pub fn run_user_phase4_forfeit<S: ReceiptSigner, R: RngCore>(
     rng: &mut R,
-    coord: &mut OafeCoordinator,
+    coord: &mut OafeCoordinator<S>,
     batch_id: [u8; 32],
     old_vtxos: &[OldVtxo],
     user_sk: Scalar,

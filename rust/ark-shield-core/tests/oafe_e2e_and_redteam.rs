@@ -143,7 +143,7 @@ fn reissue_splits_and_merge_for_group<G: PrimeGroup>(seed: u64) {
     let (req1, st1, mut r1) =
         ha_create_blind_issue_request::<G, _>(&mut rng, 100_000, true, ctx).unwrap();
     r1.zeroize();
-    let resp1 = ha_issuer_blind_issue(&mut rng, &sk, &req1, y_pt, Some(y), ctx).unwrap();
+    let resp1 = ha_issuer_blind_issue(&mut rng, &sk, &req1, Some(y_pt), Some(y), ctx).unwrap();
     let root_cred = ha_user_verify_and_unblind(
         &pp,
         &req1,
@@ -196,7 +196,7 @@ fn reissue_splits_and_merge_for_group<G: PrimeGroup>(seed: u64) {
             let (show, alpha_out, beta_out) = ha_build_show_direct(&mut rng, &pp, &c, ctx).unwrap();
             assert!(ha_verify_show_direct(&sk, &show, ctx));
             let t_sec = alpha_out.mul(y).add(beta_out);
-            assert_eq!(G::Point::GENERATOR.smul(t_sec), show.t_pt);
+            assert_eq!(G::Point::GENERATOR.smul(t_sec), show.t_pt.unwrap());
             out_creds.push(c);
         }
         if outs.len() == 2 {
@@ -234,7 +234,7 @@ fn reissue_splits_and_merge_for_group<G: PrimeGroup>(seed: u64) {
     .unwrap();
     let (show_m, a_m, b_m) = ha_build_show_direct(&mut rng, &pp, &merged, ctx).unwrap();
     assert!(ha_verify_show_direct(&sk, &show_m, ctx));
-    assert_eq!(G::Point::GENERATOR.smul(a_m.mul(y).add(b_m)), show_m.t_pt);
+    assert_eq!(G::Point::GENERATOR.smul(a_m.mul(y).add(b_m)), show_m.t_pt.unwrap());
 }
 
 #[test]
@@ -442,7 +442,7 @@ fn check_e1_tilde_inflation_rejected_for_group<G: PrimeGroup>(seed: u64) {
     let y = G::Scalar::random(&mut rng);
     let y_pt = G::Point::GENERATOR.smul(y);
     let (req, st, r1) = ha_create_blind_issue_request::<G, _>(&mut rng, 10_000, true, ctx).unwrap();
-    let resp = ha_issuer_blind_issue(&mut rng, &sk, &req, y_pt, Some(y), ctx).unwrap();
+    let resp = ha_issuer_blind_issue(&mut rng, &sk, &req, Some(y_pt), Some(y), ctx).unwrap();
     let cred = ha_user_verify_and_unblind(
         &pp,
         &req,
@@ -537,7 +537,7 @@ fn oafe_redteam_all_9_attack_classes_rejected() {
         &mut rng,
         &rogue_sk,
         &req_x3,
-        Point::GENERATOR.smul(y_x3),
+        Some(Point::GENERATOR.smul(y_x3)),
         Some(y_x3),
         b"x3-ctx",
     )
@@ -564,7 +564,7 @@ fn oafe_redteam_all_9_attack_classes_rejected() {
         &mut rng,
         &coord.issuer_sk,
         &re_req.out_requests[0],
-        wrong_lock,
+        Some(wrong_lock),
         None,
         &out_ctx0,
     )
@@ -695,7 +695,7 @@ fn oafe_redteam_all_9_attack_classes_rejected() {
     req_h.user_pk = gens.h_nf;
     assert!(!ha_verify_blind_issue_request(&req_h, b"h-ctx"));
     let mut bad_show = run.show.clone();
-    bad_show.t_pt = bad_show.t_pt.add(Point::GENERATOR);
+    bad_show.t_pt = Some(bad_show.t_pt.unwrap().add(Point::GENERATOR));
     assert!(!ha_verify_show_direct(
         &coord.issuer_sk,
         &bad_show,
@@ -737,4 +737,131 @@ fn oafe_redteam_all_9_attack_classes_rejected() {
         r2: Point::GENERATOR,
     };
     let _ = dummy_agg;
+}
+
+#[test]
+fn oafe_coordinator_round_params_receipts_equivocation_and_antidos() {
+    use ark_shield_core::kvac::{
+        ha_build_show_direct, ha_user_verify_and_unblind_unlocked, AntiDosPresentation,
+    };
+    use ark_shield_core::signer::{Bip340SchnorrSigner, ReceiptSigner};
+    use ark_shield_core::ws_ark::{AnonOutputSpec, EquivocationFraudProof, OutputInclusionReceipt};
+    use bitcoin::hashes::Hash;
+    use bitcoin::Txid;
+
+    let mut rng = StdRng::seed_from_u64(0x0AFE_ACC7);
+    let mut coord = OafeCoordinator::new(&mut rng, b"oafe-accountability");
+
+    // 1. Signed RoundParams/v6 roundtrips & verifies
+    assert!(coord.params.verify_asp_sig::<Bip340SchnorrSigner>());
+    assert_eq!(coord.params.kvac_params, coord.issuer_pp);
+    assert_eq!(coord.params.antidos_kvac_params, coord.antidos_pp);
+
+    // 2. Unified unlocked Anti-DoS ticket (314 B wire) issue -> spend -> replay reject
+    let ad_epoch = coord.params.antidos_epoch;
+    let (ad_req, ad_st, _) =
+        ha_create_blind_issue_request::<Secp256k1Group, _>(&mut rng, ad_epoch, true, b"ad-oafe")
+            .unwrap();
+    let ad_resp = coord
+        .issue_antidos_ticket(&mut rng, &ad_req, ad_epoch, b"ad-oafe")
+        .unwrap();
+    assert!(ad_resp.y_pt.is_none());
+    let ad_cred = ha_user_verify_and_unblind_unlocked(
+        &coord.antidos_pp,
+        &ad_req,
+        &ad_resp,
+        &ad_st,
+        ad_epoch,
+        b"ad-oafe",
+    )
+    .unwrap();
+    let ad_pres =
+        AntiDosPresentation::build(&mut rng, &coord.antidos_pp, &ad_cred, ad_epoch, [0x91; 32])
+            .unwrap();
+    let ad_wire = ad_pres.to_wire_bytes();
+    assert_eq!(ad_wire.len(), 314);
+    let ad_dec = AntiDosPresentation::<Secp256k1Group>::from_wire_bytes(&ad_wire).unwrap();
+    coord.verify_and_spend_antidos(&ad_dec, ad_epoch).unwrap();
+    assert!(coord.verify_and_spend_antidos(&ad_dec, ad_epoch).is_err());
+
+    // 3. Phase 2b receipt signing + EquivocationFraudProof when ASP omits a receipted output
+    let u_sk = Scalar::random(&mut rng);
+    let u_pk = Point::GENERATOR.smul(u_sk);
+    let old = vec![make_old_vtxo(10, 50_000, u_pk, coord.asp_pk, 1_000)];
+    let (req1, st1, _) = ha_create_blind_issue_request::<Secp256k1Group, _>(
+        &mut rng,
+        50_000,
+        true,
+        &coord.round_ctx,
+    )
+    .unwrap();
+    let (batch_id, resp1) = coord.phase1_register_batch(&mut rng, old, &req1).unwrap();
+    let y_pt = coord.batches[&batch_id].y_pt;
+    let cred = ha_user_verify_and_unblind(
+        &coord.issuer_pp,
+        &req1,
+        &resp1,
+        &st1,
+        50_000,
+        true,
+        Some(y_pt),
+        Scalar::ONE,
+        Scalar::ZERO,
+        Some(batch_id),
+        &coord.round_ctx,
+    )
+    .unwrap();
+    let (show, _, _) =
+        ha_build_show_direct(&mut rng, &coord.issuer_pp, &cred, &coord.round_ctx).unwrap();
+    let out_pk = Point::GENERATOR.smul(Scalar::random(&mut rng));
+    let eph_pk = Point::GENERATOR.smul(Scalar::random(&mut rng));
+    let rcpt = coord
+        .phase2b_register_output(&mut rng, &show, out_pk, eph_pk)
+        .unwrap();
+    let asp_pk_bytes = coord.receipt_signer.public_key_bytes();
+    assert!(rcpt.verify::<Bip340SchnorrSigner>(&asp_pk_bytes));
+    let rcpt_dec = OutputInclusionReceipt::from_wire_bytes(&rcpt.to_wire_bytes()).unwrap();
+    assert_eq!(rcpt_dec, rcpt);
+
+    // Honest proposal containing the output MUST NOT form a valid fraud proof.
+    let tx_round_txid = Txid::from_byte_array([0x41; 32]);
+    let root_txid = Txid::from_byte_array([0x42; 32]);
+    let honest_sig = coord
+        .phase3_publish_proposal(&mut rng, tx_round_txid, root_txid)
+        .unwrap();
+    let not_fraud = EquivocationFraudProof {
+        receipt: rcpt.clone(),
+        proposal_round_id: coord.params.round_id,
+        proposal_attempt_seq: coord.params.attempt_seq,
+        proposal_tx_round_txid: tx_round_txid,
+        proposal_vtxo_tree_root_txid: root_txid,
+        proposal_outputs: coord.registered_outputs.clone(),
+        proposal_asp_sig: honest_sig,
+    };
+    assert!(!not_fraud.verify::<Bip340SchnorrSigner>(&asp_pk_bytes));
+
+    // Equivocating proposal omitting the receipted output produces a verified fraud proof!
+    let other_out = AnonOutputSpec {
+        output_pubkey: Point::GENERATOR.smul(Scalar::random(&mut rng)),
+        amount_sat: 12_000,
+        ephemeral_pk: Point::GENERATOR.smul(Scalar::random(&mut rng)),
+    };
+    let bad_digest = ark_shield_core::ws_ark::proposal_digest(
+        coord.params.round_id,
+        coord.params.attempt_seq,
+        tx_round_txid,
+        root_txid,
+        std::slice::from_ref(&other_out),
+    );
+    let bad_sig = coord.receipt_signer.sign_digest(&mut rng, &bad_digest);
+    let fraud = EquivocationFraudProof {
+        receipt: rcpt,
+        proposal_round_id: coord.params.round_id,
+        proposal_attempt_seq: coord.params.attempt_seq,
+        proposal_tx_round_txid: tx_round_txid,
+        proposal_vtxo_tree_root_txid: root_txid,
+        proposal_outputs: vec![other_out],
+        proposal_asp_sig: bad_sig,
+    };
+    assert!(fraud.verify::<Bip340SchnorrSigner>(&asp_pk_bytes));
 }

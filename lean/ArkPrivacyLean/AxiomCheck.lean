@@ -331,6 +331,8 @@ import ArkPrivacyLean.AxiomAudit
 #print axioms ArkPrivacy.Oafe.HaKvac.ha_kvac_agm_unforgeability_from_poly_identity
 #print axioms ArkPrivacy.Oafe.HaKvac.ha_kvac_merge_non_cancellation_unique_root
 #print axioms ArkPrivacy.Oafe.HaKvac.ha_kvac_nullifier_collision_bound
+#print axioms ArkPrivacy.Oafe.HaKvac.ha_kvac_unlocked_antidos_reduces_to_cmz14
+#print axioms ArkPrivacy.Oafe.HaKvac.ha_kvac_unlocked_antidos_shvzk
 #print axioms ArkPrivacy.Oafe.Adaptor.oafe_leaf_adaptor_complete_exact
 #print axioms ArkPrivacy.Oafe.Adaptor.oafe_multi_hop_affine_secret_exact
 #print axioms ArkPrivacy.Oafe.Adaptor.oafe_forfeit_musig2_extract_exact
@@ -341,6 +343,7 @@ import ArkPrivacyLean.AxiomAudit
 #print axioms ArkPrivacy.Oafe.RoundSafety.oafe_toy_nonvacuity
 #print axioms ArkPrivacy.Oafe.RoundSafety.oafe_secp256k1_agm_unforgeability_raw
 #print axioms ArkPrivacy.Oafe.RoundSafety.oafe_p521_agm_unforgeability_raw
+#print axioms ArkPrivacy.Oafe.RoundSafety.oafe_equivocation_fraud_proof_sound
 
 -- Compile-Time Axiom Gate (`lake build` fails immediately on sorryAx / native_decide / custom axioms)
 open Lean Elab Command in
@@ -629,6 +632,8 @@ run_cmd ArkPrivacy.AxiomAudit.assertStandardAxioms [
   ``ArkPrivacy.Oafe.HaKvac.ha_kvac_agm_unforgeability_from_poly_identity,
   ``ArkPrivacy.Oafe.HaKvac.ha_kvac_merge_non_cancellation_unique_root,
   ``ArkPrivacy.Oafe.HaKvac.ha_kvac_nullifier_collision_bound,
+  ``ArkPrivacy.Oafe.HaKvac.ha_kvac_unlocked_antidos_reduces_to_cmz14,
+  ``ArkPrivacy.Oafe.HaKvac.ha_kvac_unlocked_antidos_shvzk,
   ``ArkPrivacy.Oafe.Adaptor.oafe_leaf_adaptor_complete_exact,
   ``ArkPrivacy.Oafe.Adaptor.oafe_multi_hop_affine_secret_exact,
   ``ArkPrivacy.Oafe.Adaptor.oafe_forfeit_musig2_extract_exact,
@@ -638,7 +643,8 @@ run_cmd ArkPrivacy.AxiomAudit.assertStandardAxioms [
   ``ArkPrivacy.Oafe.RoundSafety.oafe_single_y_batch_eliminates_partial_merge,
   ``ArkPrivacy.Oafe.RoundSafety.oafe_toy_nonvacuity,
   ``ArkPrivacy.Oafe.RoundSafety.oafe_secp256k1_agm_unforgeability_raw,
-  ``ArkPrivacy.Oafe.RoundSafety.oafe_p521_agm_unforgeability_raw
+  ``ArkPrivacy.Oafe.RoundSafety.oafe_p521_agm_unforgeability_raw,
+  ``ArkPrivacy.Oafe.RoundSafety.oafe_equivocation_fraud_proof_sound
 ]
 
 open Lean Elab Command in
@@ -687,6 +693,8 @@ run_cmd ArkPrivacy.AxiomAudit.assertConstructiveAxioms [
   ``ArkPrivacy.Oafe.HaKvac.ha_kvac_agm_unforgeability_from_poly_identity,
   ``ArkPrivacy.Oafe.HaKvac.ha_kvac_merge_non_cancellation_unique_root,
   ``ArkPrivacy.Oafe.HaKvac.ha_kvac_nullifier_collision_bound,
+  ``ArkPrivacy.Oafe.HaKvac.ha_kvac_unlocked_antidos_reduces_to_cmz14,
+  ``ArkPrivacy.Oafe.HaKvac.ha_kvac_unlocked_antidos_shvzk,
   ``ArkPrivacy.Oafe.Adaptor.oafe_leaf_adaptor_complete_exact,
   ``ArkPrivacy.Oafe.Adaptor.oafe_multi_hop_affine_secret_exact,
   ``ArkPrivacy.Oafe.Adaptor.oafe_forfeit_musig2_extract_exact,
@@ -696,5 +704,6 @@ run_cmd ArkPrivacy.AxiomAudit.assertConstructiveAxioms [
   ``ArkPrivacy.Oafe.RoundSafety.oafe_single_y_batch_eliminates_partial_merge,
   ``ArkPrivacy.Oafe.RoundSafety.oafe_toy_nonvacuity,
   ``ArkPrivacy.Oafe.RoundSafety.oafe_secp256k1_agm_unforgeability_raw,
-  ``ArkPrivacy.Oafe.RoundSafety.oafe_p521_agm_unforgeability_raw
+  ``ArkPrivacy.Oafe.RoundSafety.oafe_p521_agm_unforgeability_raw,
+  ``ArkPrivacy.Oafe.RoundSafety.oafe_equivocation_fraud_proof_sound
 ]

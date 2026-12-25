@@ -6,20 +6,22 @@
 //! BIP-340 / MuSig2 ROM.
 //!
 //! Submodules:
-//! - [`ha_kvac`]: Generic `PrimeGroup` hardened Homomorphic Adaptor-KVAC (`Secp256k1Group` & `P521Group`)
 //! - [`tx`]: Zero-connector TRUC v3 Taproot `tx_round`, `HarkAdaptorLeafPolicy`, and `OldVtxo`
 //! - [`round`]: `OafeCoordinator`, `OAFE-Expiry-Guard`, `ForfeitWalEntry`, and Phase 1–4 helpers
+//!
+//! All `HA-KVAC` cryptographic primitives live in the unified [`crate::kvac`] module and are
+//! re-exported here for convenience.
 
-pub mod ha_kvac;
 pub mod round;
 pub mod tx;
 
-pub use ha_kvac::{
+pub use crate::kvac::{
     check_single_root_batch, ha_build_reissue_request, ha_build_show_direct,
     ha_create_blind_issue_request, ha_issuer_blind_issue, ha_process_reissue,
-    ha_user_verify_and_unblind, ha_verify_blind_issue_request, ha_verify_show_direct, merge_weight,
-    BlindIssueRequestBundle, HaBlindIssueRequest, HaBlindIssueResponse, HaBlindIssueUserState,
-    HaCredential, HaIssuerPublicParams, HaIssuerSecretKey, HaShowDirect, HaShowHidden,
+    ha_reissue_output_ctx, ha_user_verify_and_unblind, ha_verify_blind_issue_request,
+    ha_verify_show_direct, merge_weight, AntiDosPresentation, BlindIssueRequestBundle,
+    HaBlindIssueRequest, HaBlindIssueResponse, HaBlindIssueUserState, HaCredential,
+    HaIssuerPublicParams, HaIssuerSecretKey, HaReissueRequest, HaShowDirect, HaShowHidden,
     OafeReissueRequest, OafeReissueUserState, ReissueResult, ShowDirectBundle,
     MAX_OAFE_REISSUE_INPUTS, MAX_OAFE_REISSUE_OUTPUTS,
 };
@@ -37,7 +39,6 @@ pub use tx::{
 mod tests {
     use super::*;
     use crate::group_trait::{CurvePoint, PrimeGroup, PrimeScalar};
-    use crate::kvac::KvacGens;
     use crate::secp_group::Secp256k1Group;
     use rand::rngs::StdRng;
     use rand::SeedableRng;
@@ -46,7 +47,7 @@ mod tests {
     fn ha_kvac_smoke_for_group<G: PrimeGroup>(seed: u64) {
         let mut rng = StdRng::seed_from_u64(seed);
         let ctx = b"oafe-unit-smoke";
-        let gens = KvacGens::<G>::standard();
+        let gens = crate::kvac::KvacGens::<G>::standard();
         let sk = HaIssuerSecretKey::<G>::random(&mut rng);
         let pp = sk.public_params(&gens);
 
@@ -56,7 +57,8 @@ mod tests {
             ha_create_blind_issue_request::<G, _>(&mut rng, 25_000, true, ctx).unwrap();
         r1.zeroize();
         assert!(ha_verify_blind_issue_request(&req, ctx));
-        let resp = ha_issuer_blind_issue(&mut rng, &sk, &req, y_pt, Some(y), ctx).unwrap();
+        let resp =
+            ha_issuer_blind_issue(&mut rng, &sk, &req, Some(y_pt), Some(y), ctx).unwrap();
         let cred = ha_user_verify_and_unblind(
             &pp,
             &req,
@@ -74,7 +76,7 @@ mod tests {
         let (show, alpha_out, beta_out) = ha_build_show_direct(&mut rng, &pp, &cred, ctx).unwrap();
         assert!(ha_verify_show_direct(&sk, &show, ctx));
         let t_secret = alpha_out.mul(y).add(beta_out);
-        assert_eq!(G::Point::GENERATOR.smul(t_secret), show.t_pt);
+        assert_eq!(G::Point::GENERATOR.smul(t_secret), show.t_pt.unwrap());
     }
 
     #[test]

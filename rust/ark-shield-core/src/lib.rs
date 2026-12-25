@@ -6,7 +6,8 @@
 //! - [`secp_group`]: `Secp256k1Group` (Bitcoin mainnet `bark`, cross-verified with `libsecp256k1`)
 //! - [`p521_group`]: `P521Group` (NIST P-521 Mersenne prime `2^521 - 1`, off-chain immediately)
 //! - [`signer`]: Pluggable `ReceiptSigner` (`Bip340SchnorrSigner`, `P521SchnorrSigner`, `ShrincsHashSigner`)
-//! - [`kvac`]: Generic CMZ14 `MAC_GGM` KVAC + Honest-Issuance NIZK + 51-bit AOS Range Proofs + Anti-DoS
+//! - [`kvac`]: Unified lock-optional `HA-KVAC` (locked OAFE + unlocked CMZ14 Anti-DoS & interactive mode)
+//! - [`oafe`]: `[H1]` Oblivious Adaptor-for-Forfeit Exchange (zero-connector TRUC v3 `154 vB`, async Phase 1–4)
 //! - [`bulletproof`]: Generic 64-slot / exact 51-bit IPA Bulletproofs (`BulletproofRange51<G>`)
 //! - [`cred_backend`]: Pluggable `AnonCredentialBackend` (`CmzKvacBackend<G>` + `HashStarkVoucherBackend`)
 //! - [`ptlc`]: BIP-340 / 2-of-2 MuSig2 Taproot `PtlcVtxoPolicy` + Generic `PrimeGroup` Adaptors + `LockMode`

@@ -1405,538 +1405,6 @@ def verify_bulletproof_crypto(
     return curve.msm(chk2_pts, chk2_scs) is None
 
 
-# Full Pure-Python CMZ14 KVAC `ValueReissueProof` Verifier (`kvac.rs`)
-
-
-def kvac_blind_req_challenge(
-    curve: PrimeCurve,
-    g: Tuple[int, int],
-    h: Tuple[int, int],
-    context: bytes,
-    revealed_m1: Optional[int],
-    user_pk: Tuple[int, int],
-    ct1: Tuple[Tuple[int, int], Tuple[int, int]],
-    ct2: Tuple[Tuple[int, int], Tuple[int, int]],
-    a_pk: AffPoint,
-    a_11: AffPoint,
-    a_12: AffPoint,
-    a_21: AffPoint,
-    a_22: AffPoint,
-) -> int:
-    name_b = curve.name.encode("ascii")
-    rev_flag = b"\x01" if revealed_m1 is not None else b"\x00"
-    rev_bytes = revealed_m1.to_bytes(curve.slen, "big") if revealed_m1 is not None else bytes(curve.slen)
-    return curve.hash_to_scalar(
-        "BarkShield/KVAC/BlindReq/v2",
-        [
-            struct.pack(">I", len(name_b)),
-            name_b,
-            struct.pack(">I", len(context)),
-            context,
-            curve.compress(g),
-            curve.compress(h),
-            rev_flag,
-            rev_bytes,
-            curve.compress(user_pk),
-            curve.compress(ct1[0]),
-            curve.compress(ct1[1]),
-            curve.compress(ct2[0]),
-            curve.compress(ct2[1]),
-            curve.compress(a_pk),
-            curve.compress(a_11),
-            curve.compress(a_12),
-            curve.compress(a_21),
-            curve.compress(a_22),
-        ],
-    )
-
-
-def kvac_show_challenge(
-    curve: PrimeCurve,
-    g: Tuple[int, int],
-    h: Tuple[int, int],
-    h_nf: Tuple[int, int],
-    pp_bytes: bytes,
-    context: bytes,
-    revealed_m1: Optional[int],
-    u_bar: Tuple[int, int],
-    c_m1: Tuple[int, int],
-    c_m2: Tuple[int, int],
-    c_u_prime: Tuple[int, int],
-    nullifier: Tuple[int, int],
-    pedersen_val: Tuple[int, int],
-    a_v: AffPoint,
-    a_cm1: AffPoint,
-    a_cm2: AffPoint,
-    a_nf: AffPoint,
-    a_ped: AffPoint,
-) -> int:
-    name_b = curve.name.encode("ascii")
-    rev_flag = b"\x01" if revealed_m1 is not None else b"\x00"
-    rev_bytes = revealed_m1.to_bytes(curve.slen, "big") if revealed_m1 is not None else bytes(curve.slen)
-    return curve.hash_to_scalar(
-        "BarkShield/KVAC/Show/v2",
-        [
-            struct.pack(">I", len(name_b)),
-            name_b,
-            struct.pack(">I", len(context)),
-            context,
-            curve.compress(g),
-            curve.compress(h),
-            curve.compress(h_nf),
-            pp_bytes,
-            rev_flag,
-            rev_bytes,
-            curve.compress(u_bar),
-            curve.compress(c_m1),
-            curve.compress(c_m2),
-            curve.compress(c_u_prime),
-            curve.compress(nullifier),
-            curve.compress(pedersen_val),
-            curve.compress(a_v),
-            curve.compress(a_cm1),
-            curve.compress(a_cm2),
-            curve.compress(a_nf),
-            curve.compress(a_ped),
-        ],
-    )
-
-
-def kvac_out_eq_challenge(
-    curve: PrimeCurve,
-    g: Tuple[int, int],
-    h: Tuple[int, int],
-    range_ctx: bytes,
-    user_pk: Tuple[int, int],
-    ct1: Tuple[Tuple[int, int], Tuple[int, int]],
-    pedersen_out: Tuple[int, int],
-    t_c1: AffPoint,
-    t_c2: AffPoint,
-    t_ped: AffPoint,
-) -> int:
-    name_b = curve.name.encode("ascii")
-    return curve.hash_to_scalar(
-        "BarkShield/KVAC/OutEq/v2",
-        [
-            struct.pack(">I", len(name_b)),
-            name_b,
-            struct.pack(">I", len(range_ctx)),
-            range_ctx,
-            curve.compress(g),
-            curve.compress(h),
-            curve.compress(user_pk),
-            curve.compress(ct1[0]),
-            curve.compress(ct1[1]),
-            curve.compress(pedersen_out),
-            curve.compress(t_c1),
-            curve.compress(t_c2),
-            curve.compress(t_ped),
-        ],
-    )
-
-
-def kvac_balance_challenge(
-    curve: PrimeCurve,
-    g: Tuple[int, int],
-    h: Tuple[int, int],
-    context: bytes,
-    inputs: Sequence[Dict[str, object]],
-    outputs: Sequence[Dict[str, object]],
-    public_out_sats: int,
-    fee_sats: int,
-    delta_p: AffPoint,
-    t_bal: AffPoint,
-) -> int:
-    binding = bytearray()
-    binding.extend(struct.pack(">I", len(inputs)))
-    for inp in inputs:
-        binding.extend(curve.compress(inp["nullifier"]))  # type: ignore[arg-type]
-        binding.extend(curve.compress(inp["pedersen_val"]))  # type: ignore[arg-type]
-    binding.extend(struct.pack(">I", len(outputs)))
-    for out in outputs:
-        binding.extend(curve.compress(out["pedersen_out"]))  # type: ignore[arg-type]
-    name_b = curve.name.encode("ascii")
-    return curve.hash_to_scalar(
-        "BarkShield/KVAC/Balance/v3",
-        [
-            struct.pack(">I", len(name_b)),
-            name_b,
-            struct.pack(">I", len(context)),
-            context,
-            curve.compress(g),
-            curve.compress(h),
-            bytes(binding),
-            struct.pack(">Q", public_out_sats),
-            struct.pack(">Q", fee_sats),
-            curve.compress(delta_p),
-            curve.compress(t_bal),
-        ],
-    )
-
-
-def decode_value_reissue_secp(wire_bytes: bytes) -> Dict[str, object]:
-    """Strictly decode a framed `BSHW\\x01` `ValueReissueProof<Secp256k1Group>`."""
-    vr = WireReader(wire_bytes, framed=True)
-    n_in = vr.read_u32()
-    if not (1 <= n_in <= 16):
-        raise ValueError(f"invalid ValueReissueProof input count {n_in}")
-    inputs: List[Dict[str, object]] = []
-    for _ in range(n_in):
-        inputs.append(
-            {
-                "u_bar": vr.read_secp_point(),
-                "c_m1": vr.read_secp_point(),
-                "c_m2": vr.read_secp_point(),
-                "c_u_prime": vr.read_secp_point(),
-                "nullifier": vr.read_secp_point(),
-                "pedersen_val": vr.read_secp_point(),
-                "revealed_m1": vr.read_opt_secp_scalar(),
-                "chal": vr.read_secp_scalar(),
-                "s_m1": vr.read_secp_scalar(),
-                "s_m2": vr.read_secp_scalar(),
-                "s_z1": vr.read_secp_scalar(),
-                "s_z2": vr.read_secp_scalar(),
-                "s_r": vr.read_secp_scalar(),
-                "s_rho": vr.read_secp_scalar(),
-            }
-        )
-    n_out = vr.read_u32()
-    if n_out > 16:
-        raise ValueError(f"invalid ValueReissueProof output count {n_out}")
-    outputs: List[Dict[str, object]] = []
-    for _ in range(n_out):
-        user_pk = vr.read_secp_point()
-        ct1 = (vr.read_secp_point(), vr.read_secp_point())
-        ct2 = (vr.read_secp_point(), vr.read_secp_point())
-        revealed_m1 = vr.read_opt_secp_scalar()
-        challenge = vr.read_secp_scalar()
-        resp_k = vr.read_secp_scalar()
-        resp_m1 = vr.read_secp_scalar()
-        resp_m2 = vr.read_secp_scalar()
-        resp_r1 = vr.read_secp_scalar()
-        resp_r2 = vr.read_secp_scalar()
-        pedersen_out = vr.read_secp_point()
-        range_mode = vr.read_u8()
-        if range_mode == 0x02:
-            bp_raw: Optional[bytes] = vr.read_fixed(688)
-        elif range_mode == 0x03:
-            bp_raw = None
-        else:
-            raise ValueError(f"unexpected range_mode 0x{range_mode:02x} in compact ValueReissueProof")
-        eq_chal = vr.read_secp_scalar()
-        eq_s_m1 = vr.read_secp_scalar()
-        eq_s_r1 = vr.read_secp_scalar()
-        eq_s_rho = vr.read_secp_scalar()
-        outputs.append(
-            {
-                "user_pk": user_pk,
-                "ct1": ct1,
-                "ct2": ct2,
-                "revealed_m1": revealed_m1,
-                "challenge": challenge,
-                "resp_k": resp_k,
-                "resp_m1": resp_m1,
-                "resp_m2": resp_m2,
-                "resp_r1": resp_r1,
-                "resp_r2": resp_r2,
-                "pedersen_out": pedersen_out,
-                "range_mode": range_mode,
-                "bp_raw": bp_raw,
-                "eq_chal": eq_chal,
-                "eq_s_m1": eq_s_m1,
-                "eq_s_r1": eq_s_r1,
-                "eq_s_rho": eq_s_rho,
-            }
-        )
-    agg_tag = vr.read_u8()
-    if agg_tag == 0:
-        agg_bp_raw: Optional[bytes] = None
-    elif agg_tag == 1:
-        agg_bp_raw = vr.read_bytes()
-    else:
-        raise ValueError(f"invalid agg_bulletproof tag {agg_tag}")
-    public_out_sats = vr.read_u64()
-    fee_sats = vr.read_u64()
-    bal_chal = vr.read_secp_scalar()
-    bal_s_rho = vr.read_secp_scalar()
-    vr.ensure_eof()
-
-    return {
-        "inputs": inputs,
-        "outputs": outputs,
-        "agg_bp_raw": agg_bp_raw,
-        "public_out_sats": public_out_sats,
-        "fee_sats": fee_sats,
-        "bal_chal": bal_chal,
-        "bal_s_rho": bal_s_rho,
-    }
-
-
-def verify_value_reissue_secp_crypto(
-    proof: Dict[str, object],
-    gens: Tuple[Tuple[int, int], Tuple[int, int], Tuple[int, int]],
-    bp_g_vec: Sequence[Tuple[int, int]],
-    bp_h_vec: Sequence[Tuple[int, int]],
-    bp_gens_hash: bytes,
-    pp: Tuple[Tuple[int, int], Tuple[int, int], Tuple[int, int]],
-    sk_x: Tuple[int, int, int],
-    context: bytes,
-) -> None:
-    """
-    FULL cryptographic verification of `ValueReissueProof<Secp256k1Group>` (`kvac.rs::verify_value_reissue`):
-      1. Every input `ShowPresentation`: CMZ14 `MAC_GGM` algebraic check + 5-equation Schnorr NIZK + distinct nullifiers
-      2. Every output `BlindIssueRequest`: 5-equation ElGamal Schnorr NIZK
-      3. Every output embedded `BulletproofRange51`: full Check 1 + 6-round collapsed IPA Check 2
-      4. Every output `OutEq`: 3-equation ElGamal-to-Pedersen `m1` equality NIZK
-      5. `Balance`: zero-sum Pedersen conservation Schnorr NIZK (`sum(in) - sum(out) - (pub + fee)*G`)
-    """
-    c = SECP256K1
-    g, h, h_nf = gens
-    c_x0, x1_pub, x2_pub = pp
-    x0, x1, x2 = sk_x
-    pp_bytes = c.compress(c_x0) + c.compress(x1_pub) + c.compress(x2_pub)
-
-    inputs: List[Dict[str, object]] = proof["inputs"]  # type: ignore[assignment]
-    outputs: List[Dict[str, object]] = proof["outputs"]  # type: ignore[assignment]
-    pub_out: int = proof["public_out_sats"]  # type: ignore[assignment]
-    fee: int = proof["fee_sats"]  # type: ignore[assignment]
-
-    if not (1 <= len(inputs) <= 16) or len(outputs) > 16:
-        raise ValueError("KVAC reissue item count out of bounds")
-    if pub_out >= VALUE_BOUND or fee >= VALUE_BOUND:
-        raise ValueError("KVAC reissue public_out or fee exceeds 51-bit bound")
-
-    # 1. Verify all input ShowPresentations + CMZ14 MAC algebraic equation
-    seen_nfs = set()
-    sum_in_p: AffPoint = None
-    for inp in inputs:
-        if inp["revealed_m1"] is not None:
-            raise ValueError("hidden KVAC input must not reveal m1")
-        nf: Tuple[int, int] = inp["nullifier"]  # type: ignore[assignment]
-        nf_b = c.compress(nf)
-        if nf_b in seen_nfs:
-            raise ValueError("duplicate nullifier in ValueReissueProof")
-        seen_nfs.add(nf_b)
-
-        u_bar: Tuple[int, int] = inp["u_bar"]  # type: ignore[assignment]
-        c_m1: Tuple[int, int] = inp["c_m1"]  # type: ignore[assignment]
-        c_m2: Tuple[int, int] = inp["c_m2"]  # type: ignore[assignment]
-        c_u_prime: Tuple[int, int] = inp["c_u_prime"]  # type: ignore[assignment]
-        ped_val: Tuple[int, int] = inp["pedersen_val"]  # type: ignore[assignment]
-        chal: int = inp["chal"]  # type: ignore[assignment]
-        s_m1: int = inp["s_m1"]  # type: ignore[assignment]
-        s_m2: int = inp["s_m2"]  # type: ignore[assignment]
-        s_z1: int = inp["s_z1"]  # type: ignore[assignment]
-        s_z2: int = inp["s_z2"]  # type: ignore[assignment]
-        s_r: int = inp["s_r"]  # type: ignore[assignment]
-        s_rho: int = inp["s_rho"]  # type: ignore[assignment]
-
-        # MAC_GGM algebraic relation: v_check = x0*u_bar + x1*c_m1 + x2*c_m2 - c_u_prime
-        v_check = c.msm([u_bar, c_m1, c_m2, c.neg(c_u_prime)], [x0, x1, x2, 1])
-        a_v = c.msm([x1_pub, x2_pub, c.neg(g), c.neg(v_check)], [s_z1, s_z2, s_r, chal])
-        a_cm1 = c.msm([u_bar, h, c.neg(c_m1)], [s_m1, s_z1, chal])
-        a_cm2 = c.msm([u_bar, h, c.neg(c_m2)], [s_m2, s_z2, chal])
-        a_nf = c.msm([h_nf, c.neg(nf)], [s_m2, chal])
-        a_ped = c.msm([g, h, c.neg(ped_val)], [s_m1, s_rho, chal])
-
-        expected_show = kvac_show_challenge(
-            c, g, h, h_nf, pp_bytes, context, None,
-            u_bar, c_m1, c_m2, c_u_prime, nf, ped_val,
-            a_v, a_cm1, a_cm2, a_nf, a_ped,
-        )
-        if expected_show != chal:
-            raise ValueError("KVAC Show Schnorr / MAC_GGM verification failed")
-        sum_in_p = c.add(sum_in_p, ped_val)
-
-    # 2, 3, 4. Verify every output BlindIssueRequest + embedded BulletproofRange51 + OutEq
-    sum_out_p: AffPoint = None
-    for idx, out in enumerate(outputs):
-        if out["revealed_m1"] is not None:
-            raise ValueError("hidden KVAC output must not reveal m1")
-        user_pk: Tuple[int, int] = out["user_pk"]  # type: ignore[assignment]
-        ct1: Tuple[Tuple[int, int], Tuple[int, int]] = out["ct1"]  # type: ignore[assignment]
-        ct2: Tuple[Tuple[int, int], Tuple[int, int]] = out["ct2"]  # type: ignore[assignment]
-        ch: int = out["challenge"]  # type: ignore[assignment]
-        rk: int = out["resp_k"]  # type: ignore[assignment]
-        rm1: int = out["resp_m1"]  # type: ignore[assignment]
-        rm2: int = out["resp_m2"]  # type: ignore[assignment]
-        rr1: int = out["resp_r1"]  # type: ignore[assignment]
-        rr2: int = out["resp_r2"]  # type: ignore[assignment]
-
-        a_pk = c.msm([g, c.neg(user_pk)], [rk, ch])
-        a_11 = c.msm([g, c.neg(ct1[0])], [rr1, ch])
-        a_12 = c.msm([g, user_pk, c.neg(ct1[1])], [rm1, rr1, ch])
-        a_21 = c.msm([g, c.neg(ct2[0])], [rr2, ch])
-        a_22 = c.msm([g, user_pk, c.neg(ct2[1])], [rm2, rr2, ch])
-        exp_req = kvac_blind_req_challenge(
-            c, g, h, context, None, user_pk, ct1, ct2, a_pk, a_11, a_12, a_21, a_22
-        )
-        if exp_req != ch:
-            raise ValueError("KVAC output BlindIssueRequest Schnorr verification failed")
-
-        ped_out: Tuple[int, int] = out["pedersen_out"]  # type: ignore[assignment]
-        range_ctx = context + struct.pack(">I", idx)
-
-        bp_raw: Optional[bytes] = out["bp_raw"]  # type: ignore[assignment]
-        if bp_raw is None:
-            raise ValueError("expected embedded BulletproofRange51 in compact ValueReissueProof")
-        if not verify_bulletproof_crypto(
-            c, bp_g_vec, bp_h_vec, bp_gens_hash, g, h, [ped_out], range_ctx, bp_raw, 1
-        ):
-            raise ValueError("KVAC output embedded BulletproofRange51 verification failed")
-
-        eq_ch: int = out["eq_chal"]  # type: ignore[assignment]
-        eq_sm1: int = out["eq_s_m1"]  # type: ignore[assignment]
-        eq_sr1: int = out["eq_s_r1"]  # type: ignore[assignment]
-        eq_srho: int = out["eq_s_rho"]  # type: ignore[assignment]
-        t_c1 = c.msm([g, c.neg(ct1[0])], [eq_sr1, eq_ch])
-        t_c2 = c.msm([g, user_pk, c.neg(ct1[1])], [eq_sm1, eq_sr1, eq_ch])
-        t_ped = c.msm([g, h, c.neg(ped_out)], [eq_sm1, eq_srho, eq_ch])
-        exp_eq = kvac_out_eq_challenge(c, g, h, range_ctx, user_pk, ct1, ped_out, t_c1, t_c2, t_ped)
-        if exp_eq != eq_ch:
-            raise ValueError("KVAC OutEq ElGamal-to-Pedersen m1 equality verification failed")
-
-        sum_out_p = c.add(sum_out_p, ped_out)
-
-    # 5. Verify Balance zero-sum Pedersen conservation proof
-    pub_total = pub_out + fee
-    delta_p = c.sub(c.sub(sum_in_p, sum_out_p), c.smul(pub_total, g))
-    bal_ch: int = proof["bal_chal"]  # type: ignore[assignment]
-    bal_s_rho: int = proof["bal_s_rho"]  # type: ignore[assignment]
-    t_bal = c.msm([h, c.neg(delta_p)], [bal_s_rho, bal_ch])
-    exp_bal = kvac_balance_challenge(
-        c, g, h, context, inputs, outputs, pub_out, fee, delta_p, t_bal
-    )
-    if exp_bal != bal_ch:
-        raise ValueError("KVAC Balance zero-sum Pedersen conservation verification failed")
-
-
-def decode_blind_issue_request_secp(wire_bytes: bytes) -> Dict[str, object]:
-    """Decode framed `BSHW\\x01` `BlindIssueRequest<Secp256k1Group>`."""
-    r = WireReader(wire_bytes, framed=True)
-    req = {
-        "user_pk": r.read_secp_point(),
-        "ct1": (r.read_secp_point(), r.read_secp_point()),
-        "ct2": (r.read_secp_point(), r.read_secp_point()),
-        "revealed_m1": r.read_opt_secp_scalar(),
-        "challenge": r.read_secp_scalar(),
-        "resp_k": r.read_secp_scalar(),
-        "resp_m1": r.read_secp_scalar(),
-        "resp_m2": r.read_secp_scalar(),
-        "resp_r1": r.read_secp_scalar(),
-        "resp_r2": r.read_secp_scalar(),
-    }
-    r.ensure_eof()
-    return req
-
-
-def decode_blind_issue_response_secp(wire_bytes: bytes) -> Dict[str, object]:
-    """Decode framed `BSHW\\x01` `BlindIssueResponse<Secp256k1Group>`."""
-    r = WireReader(wire_bytes, framed=True)
-    resp = {
-        "u": r.read_secp_point(),
-        "e1_tilde": r.read_secp_point(),
-        "e2_tilde": r.read_secp_point(),
-        "p_cx0": r.read_secp_point(),
-        "p_x1": r.read_secp_point(),
-        "p_x2": r.read_secp_point(),
-        "chal": r.read_secp_scalar(),
-        "s_b": r.read_secp_scalar(),
-        "s_bx0": r.read_secp_scalar(),
-        "s_bx1": r.read_secp_scalar(),
-        "s_bx2": r.read_secp_scalar(),
-        "s_bx0_blind": r.read_secp_scalar(),
-        "s_r_iss": r.read_secp_scalar(),
-    }
-    r.ensure_eof()
-    return resp
-
-
-def verify_honest_issue_nizk(
-    gens: Tuple[Tuple[int, int], Tuple[int, int], Tuple[int, int]],
-    pp: Tuple[Tuple[int, int], Tuple[int, int], Tuple[int, int]],
-    req: Dict[str, object],
-    resp: Dict[str, object],
-    context: bytes,
-) -> None:
-    """
-    Independent pure-Python verification of ALL 9 equations of `BarkShield/KVAC/HonestIssue/v3`
-    (`kvac.rs::user_verify_and_unblind`), proving the ASP used committed `pp = (C_x0, X1_pub, X2_pub)`
-    and fresh ElGamal re-randomization `r_iss` with zero rogue per-user tagging keys.
-    """
-    c = SECP256K1
-    g, h, _ = gens
-    c_x0, x1_pub, x2_pub = pp
-    pp_bytes = c.compress(c_x0) + c.compress(x1_pub) + c.compress(x2_pub)
-
-    user_pk: Tuple[int, int] = req["user_pk"]  # type: ignore[assignment]
-    ct1: Tuple[Tuple[int, int], Tuple[int, int]] = req["ct1"]  # type: ignore[assignment]
-    ct2: Tuple[Tuple[int, int], Tuple[int, int]] = req["ct2"]  # type: ignore[assignment]
-
-    u: Tuple[int, int] = resp["u"]  # type: ignore[assignment]
-    e1_tilde: Tuple[int, int] = resp["e1_tilde"]  # type: ignore[assignment]
-    e2_tilde: Tuple[int, int] = resp["e2_tilde"]  # type: ignore[assignment]
-    p_cx0: Tuple[int, int] = resp["p_cx0"]  # type: ignore[assignment]
-    p_x1: Tuple[int, int] = resp["p_x1"]  # type: ignore[assignment]
-    p_x2: Tuple[int, int] = resp["p_x2"]  # type: ignore[assignment]
-    chal: int = resp["chal"]  # type: ignore[assignment]
-    s_b: int = resp["s_b"]  # type: ignore[assignment]
-    s_bx0: int = resp["s_bx0"]  # type: ignore[assignment]
-    s_bx1: int = resp["s_bx1"]  # type: ignore[assignment]
-    s_bx2: int = resp["s_bx2"]  # type: ignore[assignment]
-    s_bx0_blind: int = resp["s_bx0_blind"]  # type: ignore[assignment]
-    s_r_iss: int = resp["s_r_iss"]  # type: ignore[assignment]
-
-    # 9-equation Schnorr verification (exact match to `kvac.rs::user_verify_and_unblind`):
-    t_u = c.msm([g, c.neg(u)], [s_b, chal])
-    t_b_cx0 = c.msm([c_x0, c.neg(p_cx0)], [s_b, chal])
-    t_b_x1 = c.msm([x1_pub, c.neg(p_x1)], [s_b, chal])
-    t_b_x2 = c.msm([x2_pub, c.neg(p_x2)], [s_b, chal])
-    t_cx0 = c.msm([g, h, c.neg(p_cx0)], [s_bx0, s_bx0_blind, chal])
-    t_x1 = c.msm([h, c.neg(p_x1)], [s_bx1, chal])
-    t_x2 = c.msm([h, c.neg(p_x2)], [s_bx2, chal])
-    t_e1 = c.msm([g, ct1[0], ct2[0], c.neg(e1_tilde)], [s_r_iss, s_bx1, s_bx2, chal])
-    t_e2 = c.msm(
-        [user_pk, g, ct1[1], ct2[1], c.neg(e2_tilde)],
-        [s_r_iss, s_bx0, s_bx1, s_bx2, chal],
-    )
-
-    name_b = c.name.encode("ascii")
-    expected = c.hash_to_scalar(
-        "BarkShield/KVAC/HonestIssue/v3",
-        [
-            struct.pack(">I", len(name_b)),
-            name_b,
-            struct.pack(">I", len(context)),
-            context,
-            c.compress(g),
-            c.compress(h),
-            pp_bytes,
-            c.compress(user_pk),
-            c.compress(ct1[0]),
-            c.compress(ct1[1]),
-            c.compress(ct2[0]),
-            c.compress(ct2[1]),
-            c.compress(u),
-            c.compress(p_cx0),
-            c.compress(p_x1),
-            c.compress(p_x2),
-            c.compress(e1_tilde),
-            c.compress(e2_tilde),
-            c.compress(t_u),
-            c.compress(t_b_cx0),
-            c.compress(t_b_x1),
-            c.compress(t_b_x2),
-            c.compress(t_cx0),
-            c.compress(t_x1),
-            c.compress(t_x2),
-            c.compress(t_e1),
-            c.compress(t_e2),
-        ],
-    )
-    if expected != chal:
-        raise ValueError("KVAC 9-equation HonestIssue/v3 NIZK verification failed")
-
 
 # ============================================================================
 # 6. Full Independent Pure-Python KoalaBear F_{p^5} & WHIR-STARK Verifier
@@ -4228,231 +3696,135 @@ def verify_section_5(vectors: Dict[str, object]) -> int:
         SECP256K1, secp_agg_g, secp_agg_h, secp_agg_hash_m4, secp_g, secp_h, bad_a_commits, agg_ctx, agg_raw, 4
     ), "AggBP51 (m=4) accepted tampered commits[2]!"
 
-    # 5D. Updated `RoundParams` (1,782 B, `RoundParams/v5` committing ppm_per_1000_blocks,
-    #     vtxo_exit_delta & wakeup_prefix_bits) & `OutputInclusionReceipt` (1,593 B, OutputReceipt/v3) SHRINCS height-11 verification
-    rp_bytes = bytes.fromhex(bp["wire_round_params_hex"])
-    assert len(rp_bytes) == 1782, f"expected 1,782 B RoundParams/v5, got {len(rp_bytes)}"
-    rp = WireReader(rp_bytes, framed=True)
-    rp_round_id = rp.read_u64()
-    rp_attempt_seq = rp.read_u32()
-    rp_epoch = rp.read_u64()
-    rp_antidos_epoch = rp.read_u64()
-    rp_fee_per_in = rp.read_u64()
-    rp_ppm_per_1000 = rp.read_u64()
-    rp_expiry = rp.read_u32()
-    rp_vtxo_exit_delta = rp.read_u16()
-    assert rp_vtxo_exit_delta > 0, "RoundParams vtxo_exit_delta must be non-zero"
-    rp_wakeup_prefix_bits = rp.read_u8()
-    assert rp_wakeup_prefix_bits in (6, 8, 10, 12), "RoundParams wakeup_prefix_bits invalid"
-    rp_min_anon = rp.read_u64()
-    rp_lock_mode = rp.read_u8()
-    assert rp_lock_mode in (1, 2)
-    rp_range_mode = rp.read_u8()
-    assert rp_range_mode in (1, 2, 3)
-    kvac_c_x0 = rp.read_secp_point_bytes()
-    kvac_x1 = rp.read_secp_point_bytes()
-    kvac_x2 = rp.read_secp_point_bytes()
-    ad_c_x0 = rp.read_secp_point_bytes()
-    ad_x1 = rp.read_secp_point_bytes()
-    ad_x2 = rp.read_secp_point_bytes()
-    rp_signer_tag = rp.read_u8()
-    assert rp_signer_tag == 3, "expected SHRINCS signer_scheme tag (3)"
-    rp_asp_pk = rp.read_bytes()
-    rp_asp_sig = rp.read_bytes()
-    rp.ensure_eof()
-    assert len(rp_asp_pk) == 48 and len(rp_asp_sig) == SHRINCS_STATEFUL_SIG_BYTES == 1461
-
-    rp_digest = tagged_hash(
-        "BarkShield/WS-Ark/RoundParams/v5",
-        [
-            struct.pack(">I", len(b"secp256k1")),
-            b"secp256k1",
-            struct.pack(">I", len(b"SHRINCS-SHA256-WOTS+C")),
-            b"SHRINCS-SHA256-WOTS+C",
-            bytes([rp_lock_mode]),
-            bytes([rp_range_mode]),
-            struct.pack(">Q", rp_round_id),
-            struct.pack(">I", rp_attempt_seq),
-            struct.pack(">Q", rp_epoch),
-            struct.pack(">Q", rp_antidos_epoch),
-            struct.pack(">Q", rp_fee_per_in),
-            struct.pack(">Q", rp_ppm_per_1000),
-            struct.pack(">I", rp_expiry),
-            struct.pack(">H", rp_vtxo_exit_delta),
-            bytes([rp_wakeup_prefix_bits]),
-            struct.pack(">Q", rp_min_anon),
-            kvac_c_x0 + kvac_x1 + kvac_x2,
-            ad_c_x0 + ad_x1 + ad_x2,
-            rp_asp_pk,
-        ],
-    )
-    assert shrincs_verify(rp_asp_pk, rp_digest, rp_asp_sig), "RoundParams/v5 SHRINCS sig invalid!"
+    # 5D. Updated `RoundParams/v6` (1,913 B, committing 5-point value & Anti-DoS `HaIssuerPublicParams`,
+    #     ppm_per_1000_blocks, vtxo_exit_delta & wakeup_prefix_bits) & `OutputInclusionReceipt` (1,593 B,
+    #     OutputReceipt/v3) SHRINCS height-11 verification
+    rp_info = _verify_round_params_v6(bytes.fromhex(bp["wire_round_params_hex"]), expected_signer_tag=3)
+    assert len(bytes.fromhex(bp["wire_round_params_hex"])) == 1913
+    rp_round_id = rp_info["round_id"]
+    rp_attempt_seq = rp_info["attempt_seq"]
+    rp_ppm_per_1000 = rp_info["ppm_per_1000"]
+    rp_vtxo_exit_delta = rp_info["vtxo_exit_delta"]
+    rp_wakeup_prefix_bits = rp_info["wakeup_prefix_bits"]
+    rp_asp_pk = rp_info["asp_pk"]
 
     rc_bytes = bytes.fromhex(bp["wire_receipt_hex"])
     assert len(rc_bytes) == 1593, f"expected 1,593 B OutputInclusionReceipt, got {len(rc_bytes)}"
-    rc = WireReader(rc_bytes, framed=True)
-    rc_round_id = rc.read_u64()
-    rc_attempt_seq = rc.read_u32()
-    rc_out_pk = rc.read_secp_point_bytes()
-    rc_amt = rc.read_u64()
-    rc_eph_pk = rc.read_secp_point_bytes()
-    rc_nf = rc.read_bytes()
-    rc_sig = rc.read_bytes()
-    rc.ensure_eof()
-    assert rc_round_id == rp_round_id and rc_attempt_seq == rp_attempt_seq
-    assert rc_amt >= 330 and len(rc_sig) == SHRINCS_STATEFUL_SIG_BYTES == 1461
-    assert SECP256K1.decompress(rc_eph_pk) is not None, "OutputInclusionReceipt ephemeral_pk invalid!"
-    rc_digest = tagged_hash(
-        "BarkShield/WS-Ark/OutputReceipt/v3",
-        [
-            struct.pack(">Q", rc_round_id),
-            struct.pack(">I", rc_attempt_seq),
-            rc_out_pk,
-            rc_eph_pk,
-            struct.pack(">Q", rc_amt),
-            rc_nf,
-        ],
-    )
-    assert shrincs_verify(rp_asp_pk, rc_digest, rc_sig), "OutputInclusionReceipt/v3 SHRINCS sig invalid!"
+    rc_info = _verify_output_receipt_v3(rc_bytes, rp_asp_pk, signer_tag=3)
+    assert rc_info["round_id"] == rp_round_id and rc_info["attempt_seq"] == rp_attempt_seq
     # Negative tamper check: mutating ephemeral_pk MUST invalidate OutputReceipt/v3 signature!
-    rc_eph_pt = SECP256K1.decompress(rc_eph_pk)
+    rc_eph_pt = SECP256K1.decompress(rc_info["eph_pk"])
     assert rc_eph_pt is not None
     rc_eph_bad = SECP256K1.compress(SECP256K1.add(rc_eph_pt, SECP_G))
     rc_digest_bad = tagged_hash(
         "BarkShield/WS-Ark/OutputReceipt/v3",
         [
-            struct.pack(">Q", rc_round_id),
-            struct.pack(">I", rc_attempt_seq),
-            rc_out_pk,
+            struct.pack(">Q", rc_info["round_id"]),
+            struct.pack(">I", rc_info["attempt_seq"]),
+            rc_info["out_pk"],
             rc_eph_bad,
-            struct.pack(">Q", rc_amt),
-            rc_nf,
+            struct.pack(">Q", rc_info["amt"]),
+            rc_info["nf"],
         ],
     )
-    assert not shrincs_verify(rp_asp_pk, rc_digest_bad, rc_sig), "SECURITY FAILURE: OutputReceipt/v3 accepted mutated ephemeral_pk!"
+    assert not shrincs_verify(rp_asp_pk, rc_digest_bad, rc_info["sig"]), "SECURITY FAILURE: OutputReceipt/v3 accepted mutated ephemeral_pk!"
 
-    # 5E. FULL Cryptographic Verification: `ValueReissueProof` (`wire_reissue_compact_hex`, 1,725 B)
-    pp_reader = WireReader(bytes.fromhex(bp["kvac_pp_hex"]), framed=True)
-    pp_c_x0 = pp_reader.read_secp_point()
-    pp_x1 = pp_reader.read_secp_point()
-    pp_x2 = pp_reader.read_secp_point()
-    pp_reader.ensure_eof()
+    # 5E. FULL Cryptographic Verification: Unlocked `HA-KVAC` `HaReissueRequest` (1,700 B)
+    #     and Unlocked `AntiDosPresentation` (314 B)
+    pp_dict = _oafe_decode_pp(SECP256K1, bytes.fromhex(bp["kvac_pp_hex"]))
     sk_x0 = int.from_bytes(bytes.fromhex(bp["kvac_sk_x0_hex"]), "big")
     sk_x1 = int.from_bytes(bytes.fromhex(bp["kvac_sk_x1_hex"]), "big")
     sk_x2 = int.from_bytes(bytes.fromhex(bp["kvac_sk_x2_hex"]), "big")
-    assert 0 < sk_x0 < SECP_N and 0 < sk_x1 < SECP_N and 0 < sk_x2 < SECP_N
-    assert SECP256K1.smul(sk_x1, secp_h) == pp_x1, "kvac_pp.x1_pub != x1 * H"
-    assert SECP256K1.smul(sk_x2, secp_h) == pp_x2, "kvac_pp.x2_pub != x2 * H"
+    sk_x3 = int.from_bytes(bytes.fromhex(bp["kvac_sk_x3_hex"]), "big")
+    sk_tuple = (sk_x0, sk_x1, sk_x2, sk_x3)
+    assert all(0 < s < SECP_N for s in sk_tuple)
+    assert SECP256K1.smul(sk_x1, secp_h) == pp_dict["x1_pub"], "kvac_pp.x1_pub != x1 * H"
+    assert SECP256K1.smul(sk_x2, secp_h) == pp_dict["x2_pub"], "kvac_pp.x2_pub != x2 * H"
+    assert SECP256K1.smul(sk_x3, secp_g) == pp_dict["x3_g"], "kvac_pp.x3_g != x3 * G"
+    assert SECP256K1.smul(sk_x3, secp_h) == pp_dict["x3_h"], "kvac_pp.x3_h != x3 * H"
 
     reissue_ctx = bytes.fromhex(bp["reissue_context_hex"])
     reissue_bytes = bytes.fromhex(bp["wire_reissue_compact_hex"])
-    assert len(reissue_bytes) == 1725, f"expected 1,725 B ValueReissueProof, got {len(reissue_bytes)}"
-    reissue = decode_value_reissue_secp(reissue_bytes)
-    assert reissue["public_out_sats"] == bp["reissue_public_out_sat"]
-    assert reissue["fee_sats"] == bp["reissue_fee_sat"]
-    assert reissue["agg_bp_raw"] is None
+    assert len(reissue_bytes) == 1700, f"expected 1,700 B unlocked HaReissueRequest, got {len(reissue_bytes)}"
+    reissue_obj = _oafe_verify_reissue(SECP256K1, reissue_ctx, sk_tuple, pp_dict, reissue_bytes, locked=False)
+    assert reissue_obj["public_out_sats"] == bp["reissue_public_out_sat"]
 
-    verify_value_reissue_secp_crypto(
-        reissue,
-        (secp_g, secp_h, secp_h_nf),
-        secp_bp_g,
-        secp_bp_h,
-        secp_bp_hash_m1,
-        (pp_c_x0, pp_x1, pp_x2),
-        (sk_x0, sk_x1, sk_x2),
-        reissue_ctx,
-    )
-
-    # Negative tamper tests on ValueReissueProof (Show MAC, OutEq, Balance, embedded BP51)
-    def assert_reissue_rejected(label: str, mod_proof: Dict[str, object], sk_ovr: Tuple[int, int, int] = (sk_x0, sk_x1, sk_x2)) -> None:
+    # Negative tamper checks on unlocked HaReissueRequest (4 checks: wrong sk_x0, inflated public_out_sats, tampered out_bind_resp, tampered embedded BP51)
+    def assert_unlocked_reissue_rejected(label: str, raw_mod: bytes, sk_ovr: Tuple[int, int, int, int] = sk_tuple) -> None:
         try:
-            verify_value_reissue_secp_crypto(
-                mod_proof,
-                (secp_g, secp_h, secp_h_nf),
-                secp_bp_g,
-                secp_bp_h,
-                secp_bp_hash_m1,
-                (pp_c_x0, pp_x1, pp_x2),
-                sk_ovr,
-                reissue_ctx,
-            )
-        except ValueError:
+            _oafe_verify_reissue(SECP256K1, reissue_ctx, sk_ovr, pp_dict, raw_mod, locked=False)
+        except (AssertionError, ValueError):
             return
-        raise AssertionError(f"SECURITY FAILURE: ValueReissueProof tamper '{label}' was NOT rejected!")
+        raise AssertionError(f"SECURITY FAILURE: unlocked HaReissueRequest tamper '{label}' was NOT rejected!")
 
-    assert_reissue_rejected("wrong sk_x0 (MAC)", reissue, ((sk_x0 + 1) % SECP_N, sk_x1, sk_x2))
-    bad_bal = dict(reissue)
-    bad_bal["public_out_sats"] = int(reissue["public_out_sats"]) + 1  # type: ignore[arg-type]
-    assert_reissue_rejected("inflated public_out_sats (Balance)", bad_bal)
-    bad_eq = decode_value_reissue_secp(reissue_bytes)
-    bad_eq["outputs"][0]["eq_s_m1"] = (bad_eq["outputs"][0]["eq_s_m1"] + 1) % SECP_N  # type: ignore[index]
-    assert_reissue_rejected("tampered eq_s_m1 (OutEq)", bad_eq)
-    bad_emb_bp = decode_value_reissue_secp(reissue_bytes)
-    emb_raw = bytearray(bad_emb_bp["outputs"][0]["bp_raw"])  # type: ignore[index]
-    emb_raw[16 * 33 + 2 * 32 + 31] ^= 0x01
-    bad_emb_bp["outputs"][0]["bp_raw"] = bytes(emb_raw)  # type: ignore[index]
-    assert_reissue_rejected("tampered embedded BP51 t_hat", bad_emb_bp)
+    assert_unlocked_reissue_rejected("wrong sk_x0 (MAC)", reissue_bytes, ((sk_x0 + 1) % SECP_N or 1, sk_x1, sk_x2, sk_x3))
+    bad_pub = bytearray(reissue_bytes)
+    bad_pub[5 + 32 + 7] ^= 0x01  # flip LSB of public_out_sats (u64 BE right after 5B header + 32B asp_nonce)
+    assert_unlocked_reissue_rejected("inflated public_out_sats (Balance)", bytes(bad_pub))
+    bad_br = bytearray(reissue_bytes)
+    bp_len_u = len(reissue_obj["bp_raw"])  # type: ignore[arg-type]
+    bind_resp_off_u = len(reissue_bytes) - 64 - 4 - bp_len_u - 1 - 1
+    bad_br[bind_resp_off_u] ^= 0x01
+    assert_unlocked_reissue_rejected("tampered out_bind_resp", bytes(bad_br))
+    bad_emb = bytearray(reissue_bytes)
+    bp_start_u = len(reissue_bytes) - 64 - bp_len_u
+    bad_emb[bp_start_u + 16 * 33 + 2 * 32 + 31] ^= 0x01
+    assert_unlocked_reissue_rejected("tampered embedded BP51 t_hat", bytes(bad_emb))
 
-    # 5F. Independent Pure-Python Verification of ALL 9 Equations of `HonestIssue/v2` NIZK
+    # Unlocked AntiDosPresentation (314 B BSHW v1, `BarkShield/LN/AntiDoS/v1`)
+    ad_bytes = bytes.fromhex(bp["antidos_wire_hex"])
+    assert len(ad_bytes) == 314, f"expected 314 B AntiDosPresentation, got {len(ad_bytes)}"
+    ad_r = WireReader(ad_bytes, framed=True)
+    ad_epoch = ad_r.read_u64()
+    ad_pay_hash = ad_r.read_fixed(32)
+    ad_show = _oafe_decode_show_direct_body(SECP256K1, ad_r)
+    ad_r.ensure_eof()
+    assert ad_epoch == bp["antidos_epoch"] and ad_show["t_pt"] is None and ad_show["s_delta"] == 0
+    ad_ctx = b"BarkShield/LN/AntiDoS/v1" + ad_pay_hash + struct.pack(">Q", ad_epoch)
+    assert _oafe_verify_show_direct(SECP256K1, ad_ctx, sk_tuple, pp_dict, ad_show, locked=False)
+    # 2 negative checks on AntiDosPresentation: tampered epoch_expiry & injected t_pt
+    bad_ad_ctx = b"BarkShield/LN/AntiDoS/v1" + ad_pay_hash + struct.pack(">Q", ad_epoch + 1)
+    assert not _oafe_verify_show_direct(SECP256K1, bad_ad_ctx, sk_tuple, pp_dict, ad_show, locked=False)
+    bad_ad_t = dict(ad_show)
+    bad_ad_t["t_pt"] = secp_g
+    assert not _oafe_verify_show_direct(SECP256K1, ad_ctx, sk_tuple, pp_dict, bad_ad_t, locked=False)
+
+    # 5F. Independent Pure-Python Verification of ALL 8 Equations of unlocked `HonestIssue/v2` NIZK
     hi_vec = bp["honest_issue_vector"]
     hi_ctx = bytes.fromhex(hi_vec["context_hex"])
-    hi_req = decode_blind_issue_request_secp(bytes.fromhex(hi_vec["req_wire_hex"]))
-    hi_resp = decode_blind_issue_response_secp(bytes.fromhex(hi_vec["resp_wire_hex"]))
-    verify_honest_issue_nizk(
-        (secp_g, secp_h, secp_h_nf),
-        (pp_c_x0, pp_x1, pp_x2),
-        hi_req,
-        hi_resp,
-        hi_ctx,
-    )
-    # Negative tamper checks on HonestIssue/v3 NIZK (3 checks: rogue pp.x1_pub, tampered s_bx1, tampered s_r_iss)
-    rogue_x1 = SECP256K1.add(pp_x1, secp_h)
-    assert rogue_x1 is not None
-    try:
-        verify_honest_issue_nizk(
-            (secp_g, secp_h, secp_h_nf), (pp_c_x0, rogue_x1, pp_x2), hi_req, hi_resp, hi_ctx
-        )
-    except ValueError:
-        pass
-    else:
-        raise AssertionError("SECURITY FAILURE: HonestIssue/v3 accepted rogue pp.x1_pub!")
-
-    bad_hi_resp = dict(hi_resp)
-    bad_hi_resp["s_bx1"] = (int(hi_resp["s_bx1"]) + 1) % SECP_N  # type: ignore[arg-type]
-    try:
-        verify_honest_issue_nizk(
-            (secp_g, secp_h, secp_h_nf), (pp_c_x0, pp_x1, pp_x2), hi_req, bad_hi_resp, hi_ctx
-        )
-    except ValueError:
-        pass
-    else:
-        raise AssertionError("SECURITY FAILURE: HonestIssue/v3 accepted tampered s_bx1!")
-
+    hi_r_req = WireReader(bytes.fromhex(hi_vec["req_wire_hex"]), framed=True)
+    hi_req = _oafe_decode_req(SECP256K1, hi_r_req)
+    hi_r_req.ensure_eof()
+    assert _oafe_verify_blind_req(SECP256K1, hi_ctx, hi_req)
+    hi_resp = _oafe_decode_resp(SECP256K1, bytes.fromhex(hi_vec["resp_wire_hex"]))
+    assert hi_resp["y_pt"] is None and not hi_resp["prove_y_dlog"] and hi_resp["s_y"] == 0
+    assert _oafe_verify_honest_issue(SECP256K1, hi_ctx, pp_dict, hi_req, hi_resp, False, expect_y_pt_present=False)
+    # Negative tamper checks on unlocked HonestIssue/v2 (3 checks: rogue pp.x1_pub, tampered s_bx1, tampered s_r_iss)
+    rogue_pp = dict(pp_dict)
+    rogue_pp["x1_pub"] = SECP256K1.add(pp_dict["x1_pub"], secp_h)
+    assert not _oafe_verify_honest_issue(SECP256K1, hi_ctx, rogue_pp, hi_req, hi_resp, False, expect_y_pt_present=False)
+    bad_hi_bx1 = dict(hi_resp)
+    bad_hi_bx1["s_bx1"] = (int(hi_resp["s_bx1"]) + 1) % SECP_N  # type: ignore[arg-type]
+    assert not _oafe_verify_honest_issue(SECP256K1, hi_ctx, pp_dict, hi_req, bad_hi_bx1, False, expect_y_pt_present=False)
     bad_hi_riss = dict(hi_resp)
     bad_hi_riss["s_r_iss"] = (int(hi_resp["s_r_iss"]) + 1) % SECP_N  # type: ignore[arg-type]
-    try:
-        verify_honest_issue_nizk(
-            (secp_g, secp_h, secp_h_nf), (pp_c_x0, pp_x1, pp_x2), hi_req, bad_hi_riss, hi_ctx
-        )
-    except ValueError:
-        pass
-    else:
-        raise AssertionError("SECURITY FAILURE: HonestIssue/v3 accepted tampered s_r_iss!")
+    assert not _oafe_verify_honest_issue(SECP256K1, hi_ctx, pp_dict, hi_req, bad_hi_riss, False, expect_y_pt_present=False)
 
     elapsed_ms = (time.perf_counter() - t0) * 1000.0
     print(
-        f"[PASS] 5. FULL Pure-Python BulletproofRange51, AggBP51, KVAC ValueReissueProof, HonestIssue/v3 & BSHW\\x01 Wire "
+        f"[PASS] 5. FULL Pure-Python BulletproofRange51, AggBP51, Unified HA-KVAC (Unlocked Reissue + AntiDoS + HonestIssue/v2) & BSHW\\x01 Wire "
         f"({elapsed_ms:.1f} ms):\n"
         f"       - secp256k1 BulletproofRange51 (688 B): Check 1 + 6-round IPA Check 2 PASS; 5/5 tampers rejected\n"
         f"       - NIST P-521 BulletproofRange51 (1,402 B): Check 1 + 6-round IPA Check 2 PASS; 3/3 tampers rejected\n"
         f"       - NIST P-521 Packed66 Schnorr (66 B pk, 132 B sig) & Parity-Free Packed66 Adaptor: U64_BE framed XOF + extract PASS; 2/2 tampers rejected\n"
         f"       - secp256k1 AggregatedBulletproof51 (m=4, 820 B): Check 1 + 8-round IPA Check 2 PASS; 3/3 tampers rejected\n"
-        f"       - KVAC ValueReissueProof (1,725 B): Show MAC + BlindReq + OutEq + Balance + embedded BP51 PASS; 4/4 tampers rejected\n"
-        f"       - KVAC 9-equation HonestIssue/v3 NIZK: PASS; 3/3 tampers rejected (rogue pp.x1_pub + s_bx1 + s_r_iss)\n"
-        f"       - RoundParams (1,782 B, v5 digest with ppm_per_1000={rp_ppm_per_1000}, exit_delta={rp_vtxo_exit_delta}, wakeup_bits={rp_wakeup_prefix_bits}) "
+        f"       - Unlocked HA-KVAC HaReissueRequest (1,700 B): ShowHidden + BlindReq + Ct1PedBind + Balance + BP51 PASS; 4/4 tampers rejected\n"
+        f"       - Unlocked HA-KVAC AntiDosPresentation (314 B): ShowDirect (t_pt=None, s_delta=0) PASS; 2/2 tampers rejected\n"
+        f"       - Unlocked HA-KVAC HonestIssue/v2 NIZK (y_pt=None): PASS; 3/3 tampers rejected (rogue pp.x1_pub + s_bx1 + s_r_iss)\n"
+        f"       - RoundParams/v6 (1,913 B SHRINCS, ppm_per_1000={rp_ppm_per_1000}, exit_delta={rp_vtxo_exit_delta}, wakeup_bits={rp_wakeup_prefix_bits}) "
         f"& OutputInclusionReceipt (1,593 B, OutputReceipt/v3 incl. ephemeral_pk): SHRINCS height-11 sigs verified; 1/1 eph_pk tamper rejected"
     )
-    return 5 + 3 + 2 + 3 + 4 + 3 + 1
+    return 5 + 3 + 2 + 3 + 4 + 2 + 3 + 1
 
 
 def verify_section_6(vectors: Dict[str, object]) -> int:
@@ -4940,11 +4312,19 @@ def _oafe_decode_req(curve: PrimeCurve, r: WireReader) -> Dict[str, object]:
 def _oafe_decode_resp(curve: PrimeCurve, raw: bytes) -> Dict[str, object]:
     r = WireReader(raw, framed=True)
     u = r.read_point(curve)
-    y_pt = r.read_point(curve)
+    y_tag = r.read_u8()
+    if y_tag == 0:
+        y_pt: Optional[Tuple[int, int]] = None
+    elif y_tag == 1:
+        y_pt = r.read_point(curve)
+    else:
+        raise ValueError("invalid HaBlindIssueResponse y_pt tag")
     s_asp = r.read_scalar(curve)
     if s_asp == 0:
         raise ValueError("s_asp == 0")
     prove_y = r.read_bool()
+    if prove_y and y_pt is None:
+        raise ValueError("prove_y_dlog=true requires Some(y_pt)")
     p_cx0 = r.read_point(curve)
     p_x1 = r.read_point(curve)
     p_x2 = r.read_point(curve)
@@ -4984,46 +4364,219 @@ def _oafe_decode_resp(curve: PrimeCurve, raw: bytes) -> Dict[str, object]:
     }
 
 
+def _oafe_decode_show_direct_body(curve: PrimeCurve, r: WireReader) -> Dict[str, object]:
+    m1_sats = r.read_u64()
+    if m1_sats >= VALUE_BOUND:
+        raise ValueError("m1_sats out of range")
+    u_p = r.read_point(curve)
+    c_m2 = r.read_point(curve)
+    nullifier = r.read_point(curve)
+    c_v = r.read_point(curve)
+    t_tag = r.read_u8()
+    if t_tag == 0:
+        t_pt: Optional[Tuple[int, int]] = None
+        s_delta = 0
+    elif t_tag == 1:
+        t_pt = r.read_point(curve)
+        s_delta = r.read_scalar(curve)
+    else:
+        raise ValueError("invalid HaShowDirect t_pt tag")
+    chal = r.read_scalar(curve)
+    s_m2 = r.read_scalar(curve)
+    s_z2 = r.read_scalar(curve)
+    s_rv = r.read_scalar(curve)
+    return {
+        "m1_sats": m1_sats,
+        "u_p": u_p,
+        "c_m2": c_m2,
+        "nullifier": nullifier,
+        "c_v": c_v,
+        "t_pt": t_pt,
+        "chal": chal,
+        "s_m2": s_m2,
+        "s_z2": s_z2,
+        "s_delta": s_delta,
+        "s_rv": s_rv,
+    }
+
+
 def _oafe_decode_show_direct(curve: PrimeCurve, raw: bytes) -> Dict[str, object]:
     r = WireReader(raw, framed=True)
-    m1_sats = r.read_u64()
-    if m1_sats == 0 or m1_sats >= VALUE_BOUND:
-        raise ValueError("m1_sats out of range")
-    out = {
-        "m1_sats": m1_sats,
-        "u_p": r.read_point(curve),
-        "c_m2": r.read_point(curve),
-        "nullifier": r.read_point(curve),
-        "c_v": r.read_point(curve),
-        "t_pt": r.read_point(curve),
-        "chal": r.read_scalar(curve),
-        "s_m2": r.read_scalar(curve),
-        "s_z2": r.read_scalar(curve),
-        "s_delta": r.read_scalar(curve),
-        "s_rv": r.read_scalar(curve),
-    }
+    out = _oafe_decode_show_direct_body(curve, r)
     r.ensure_eof()
     return out
 
 
 def _oafe_decode_show_hidden(curve: PrimeCurve, r: WireReader) -> Dict[str, object]:
+    u_p = r.read_point(curve)
+    c_m1 = r.read_point(curve)
+    c_m2 = r.read_point(curve)
+    nullifier = r.read_point(curve)
+    c_v = r.read_point(curve)
+    ped_val = r.read_point(curve)
+    t_tag = r.read_u8()
+    if t_tag == 0:
+        t_pt: Optional[Tuple[int, int]] = None
+        s_delta = 0
+    elif t_tag == 1:
+        t_pt = r.read_point(curve)
+        s_delta = r.read_scalar(curve)
+    else:
+        raise ValueError("invalid HaShowHidden t_pt tag")
     return {
-        "u_p": r.read_point(curve),
-        "c_m1": r.read_point(curve),
-        "c_m2": r.read_point(curve),
-        "nullifier": r.read_point(curve),
-        "c_v": r.read_point(curve),
-        "ped_val": r.read_point(curve),
-        "t_pt": r.read_point(curve),
+        "u_p": u_p,
+        "c_m1": c_m1,
+        "c_m2": c_m2,
+        "nullifier": nullifier,
+        "c_v": c_v,
+        "ped_val": ped_val,
+        "t_pt": t_pt,
         "chal": r.read_scalar(curve),
         "s_m1": r.read_scalar(curve),
         "s_m2": r.read_scalar(curve),
         "s_z1": r.read_scalar(curve),
         "s_z2": r.read_scalar(curve),
-        "s_delta": r.read_scalar(curve),
+        "s_delta": s_delta,
         "s_rv": r.read_scalar(curve),
         "s_rho": r.read_scalar(curve),
     }
+
+
+def _verify_round_params_v6(raw: bytes, expected_signer_tag: int) -> Dict[str, object]:
+    rp = WireReader(raw, framed=True)
+    round_id = rp.read_u64()
+    attempt_seq = rp.read_u32()
+    epoch = rp.read_u64()
+    antidos_epoch = rp.read_u64()
+    fee_per_in = rp.read_u64()
+    ppm_per_1000 = rp.read_u64()
+    expiry = rp.read_u32()
+    vtxo_exit_delta = rp.read_u16()
+    assert vtxo_exit_delta > 0
+    wakeup_prefix_bits = rp.read_u8()
+    assert wakeup_prefix_bits in (6, 8, 10, 12)
+    min_anon = rp.read_u64()
+    lock_mode = rp.read_u8()
+    assert lock_mode in (1, 2)
+    kvac_pp_b = b"".join(rp.read_secp_point_bytes() for _ in range(5))
+    ad_pp_b = b"".join(rp.read_secp_point_bytes() for _ in range(5))
+    signer_tag = rp.read_u8()
+    assert signer_tag == expected_signer_tag
+    asp_pk = rp.read_bytes()
+    asp_sig = rp.read_bytes()
+    rp.ensure_eof()
+    scheme_name = b"BIP340-secp256k1" if signer_tag == 1 else b"SHRINCS-SHA256-WOTS+C"
+    digest = tagged_hash(
+        "BarkShield/WS-Ark/RoundParams/v6",
+        [
+            struct.pack(">I", len(b"secp256k1")),
+            b"secp256k1",
+            struct.pack(">I", len(scheme_name)),
+            scheme_name,
+            bytes([lock_mode]),
+            struct.pack(">Q", round_id),
+            struct.pack(">I", attempt_seq),
+            struct.pack(">Q", epoch),
+            struct.pack(">Q", antidos_epoch),
+            struct.pack(">Q", fee_per_in),
+            struct.pack(">Q", ppm_per_1000),
+            struct.pack(">I", expiry),
+            struct.pack(">H", vtxo_exit_delta),
+            bytes([wakeup_prefix_bits]),
+            struct.pack(">Q", min_anon),
+            kvac_pp_b,
+            ad_pp_b,
+            asp_pk,
+        ],
+    )
+    if signer_tag == 1:
+        assert len(asp_pk) == 32 and len(asp_sig) == 64
+        assert bip340_verify(asp_pk, digest, asp_sig), "RoundParams/v6 BIP-340 sig invalid!"
+    else:
+        assert len(asp_pk) == 48 and len(asp_sig) == SHRINCS_STATEFUL_SIG_BYTES == 1461
+        assert shrincs_verify(asp_pk, digest, asp_sig), "RoundParams/v6 SHRINCS sig invalid!"
+    return {
+        "round_id": round_id,
+        "attempt_seq": attempt_seq,
+        "ppm_per_1000": ppm_per_1000,
+        "vtxo_exit_delta": vtxo_exit_delta,
+        "wakeup_prefix_bits": wakeup_prefix_bits,
+        "asp_pk": asp_pk,
+    }
+
+
+def _verify_output_receipt_body_v3(rc: WireReader, asp_pk: bytes, signer_tag: int) -> Dict[str, object]:
+    round_id = rc.read_u64()
+    attempt_seq = rc.read_u32()
+    out_pk = rc.read_secp_point_bytes()
+    amt = rc.read_u64()
+    eph_pk = rc.read_secp_point_bytes()
+    nf = rc.read_bytes()
+    sig = rc.read_bytes()
+    assert amt >= 330
+    assert SECP256K1.decompress(eph_pk) is not None
+    digest = tagged_hash(
+        "BarkShield/WS-Ark/OutputReceipt/v3",
+        [
+            struct.pack(">Q", round_id),
+            struct.pack(">I", attempt_seq),
+            out_pk,
+            eph_pk,
+            struct.pack(">Q", amt),
+            nf,
+        ],
+    )
+    if signer_tag == 1:
+        assert len(sig) == 64 and bip340_verify(asp_pk, digest, sig), "OutputReceipt/v3 BIP-340 sig invalid!"
+    else:
+        assert len(sig) == SHRINCS_STATEFUL_SIG_BYTES == 1461 and shrincs_verify(asp_pk, digest, sig), "OutputReceipt/v3 SHRINCS sig invalid!"
+    return {
+        "round_id": round_id,
+        "attempt_seq": attempt_seq,
+        "out_pk": out_pk,
+        "amt": amt,
+        "eph_pk": eph_pk,
+        "nf": nf,
+        "sig": sig,
+    }
+
+
+def _verify_output_receipt_v3(raw: bytes, asp_pk: bytes, signer_tag: int) -> Dict[str, object]:
+    rc = WireReader(raw, framed=True)
+    out = _verify_output_receipt_body_v3(rc, asp_pk, signer_tag)
+    rc.ensure_eof()
+    return out
+
+
+def _verify_equivocation_fraud_proof(raw: bytes, asp_pk: bytes, signer_tag: int = 1) -> bool:
+    fr = WireReader(raw, framed=True)
+    rc = _verify_output_receipt_body_v3(fr, asp_pk, signer_tag)
+    p_rid = fr.read_u64()
+    p_seq = fr.read_u32()
+    p_tx_round = fr.read_fixed(32)
+    p_tree_root = fr.read_fixed(32)
+    n_out = fr.read_u32()
+    outputs = []
+    for _ in range(n_out):
+        opk = fr.read_secp_point_bytes()
+        amt = fr.read_u64()
+        epk = fr.read_secp_point_bytes()
+        outputs.append((opk, epk, amt))
+    p_sig = fr.read_bytes()
+    fr.ensure_eof()
+    buf = bytearray()
+    buf += struct.pack(">QI", p_rid, p_seq) + p_tx_round + p_tree_root + struct.pack(">I", len(outputs))
+    for opk, epk, amt in outputs:
+        buf += opk + epk + struct.pack(">Q", amt)
+    p_digest = tagged_hash("BarkShield/WS-Ark/Proposal/v4", [bytes(buf)])
+    if signer_tag == 1:
+        if len(p_sig) != 64 or not bip340_verify(asp_pk, p_digest, p_sig):
+            return False
+    else:
+        if not shrincs_verify(asp_pk, p_digest, p_sig):
+            return False
+    target = (rc["out_pk"], rc["eph_pk"], rc["amt"])
+    return p_rid == rc["round_id"] and p_seq == rc["attempt_seq"] and target not in outputs
 
 
 def _oafe_verify_blind_req(curve: PrimeCurve, ctx: bytes, req: Dict[str, object]) -> bool:
@@ -5090,16 +4643,22 @@ def _oafe_verify_honest_issue(
     req: Dict[str, object],
     resp: Dict[str, object],
     expect_y_dlog: bool,
+    expect_y_pt_present: bool = True,
 ) -> bool:
     g, h, _ = kvac_gens(curve)
+    y_pt = resp["y_pt"]
     if resp["prove_y_dlog"] != expect_y_dlog or resp["s_asp"] == 0:
+        return False
+    if (y_pt is not None) != expect_y_pt_present:
+        return False
+    if expect_y_dlog and y_pt is None:
         return False
     if not expect_y_dlog and resp["s_y"] != 0:
         return False
     c = resp["chal"]
     t_u = curve.sub(curve.smul(resp["s_b"], g), curve.smul(c, resp["u"]))
     if expect_y_dlog:
-        t_y = curve.sub(curve.smul(resp["s_y"], g), curve.smul(c, resp["y_pt"]))
+        t_y = curve.sub(curve.smul(resp["s_y"], g), curve.smul(c, y_pt))
         t_y_b = curve.compress(t_y)
     else:
         t_y_b = b"\x00" * curve.plen
@@ -5123,26 +4682,25 @@ def _oafe_verify_honest_issue(
         ),
         curve.smul(c, resp["e1_tilde"]),
     )
-    t_e2 = curve.sub(
+    t_e2_sum = curve.add(
         curve.add(
             curve.add(
-                curve.add(
-                    curve.add(
-                        curve.smul(resp["s_r_iss"], req["user_pk"]),
-                        curve.smul(resp["s_bx0"], g),
-                    ),
-                    curve.smul(resp["s_bx1"], ct1[1]),
-                ),
-                curve.smul(resp["s_bx2"], curve.add(ct2[1], curve.smul(resp["s_asp"], g))),
+                curve.smul(resp["s_r_iss"], req["user_pk"]),
+                curve.smul(resp["s_bx0"], g),
             ),
-            curve.smul(resp["s_x3"], resp["y_pt"]),
+            curve.smul(resp["s_bx1"], ct1[1]),
         ),
-        curve.smul(c, resp["e2_tilde"]),
+        curve.smul(resp["s_bx2"], curve.add(ct2[1], curve.smul(resp["s_asp"], g))),
     )
+    if y_pt is not None:
+        t_e2_sum = curve.add(t_e2_sum, curve.smul(resp["s_x3"], y_pt))
+    t_e2 = curve.sub(t_e2_sum, curve.smul(c, resp["e2_tilde"]))
     name_b = curve.name.encode("ascii")
     pp_b = b"".join(curve.compress(pp[k]) for k in ("c_x0", "x1_pub", "x2_pub", "x3_g", "x3_h"))
+    locked_flag = b"\x01" if y_pt is not None else b"\x00"
+    y_bytes = curve.compress(y_pt) if y_pt is not None else b""
     exp = curve.hash_to_scalar(
-        "BarkShield/OAFE/HonestIssue/v1",
+        "BarkShield/OAFE/HonestIssue/v2",
         [
             struct.pack(">I", len(name_b)),
             name_b,
@@ -5159,7 +4717,8 @@ def _oafe_verify_honest_issue(
             resp["s_asp"].to_bytes(curve.slen, "big"),
             b"\x01" if expect_y_dlog else b"\x00",
             curve.compress(resp["u"]),
-            curve.compress(resp["y_pt"]),
+            locked_flag,
+            y_bytes,
             curve.compress(resp["p_cx0"]),
             curve.compress(resp["p_x1"]),
             curve.compress(resp["p_x2"]),
@@ -5188,31 +4747,33 @@ def _oafe_verify_show_direct(
     sk: Tuple[int, int, int, int],
     pp: Dict[str, Tuple[int, int]],
     sh: Dict[str, object],
+    locked: bool = True,
 ) -> bool:
     x0, x1, x2, x3 = sk
     g, h, h_nf = kvac_gens(curve)
     m1_sats = sh["m1_sats"]
-    if m1_sats == 0 or m1_sats >= VALUE_BOUND:
+    if m1_sats >= VALUE_BOUND:
         return False
+    t_pt = sh["t_pt"]
+    if locked:
+        if t_pt is None:
+            return False
+    else:
+        if t_pt is not None or sh["s_delta"] != 0:
+            return False
     m1 = m1_sats % curve.n
-    z_asp = curve.sub(
-        curve.add(
-            curve.add(
-                curve.smul((x0 + x1 * m1) % curve.n, sh["u_p"]),
-                curve.smul(x2, sh["c_m2"]),
-            ),
-            curve.smul(x3, sh["t_pt"]),
-        ),
-        sh["c_v"],
+    z_sum = curve.add(
+        curve.smul((x0 + x1 * m1) % curve.n, sh["u_p"]),
+        curve.smul(x2, sh["c_m2"]),
     )
+    if t_pt is not None:
+        z_sum = curve.add(z_sum, curve.smul(x3, t_pt))
+    z_asp = curve.sub(z_sum, sh["c_v"])
     c = sh["chal"]
-    a_z = curve.sub(
-        curve.sub(
-            curve.add(curve.smul(sh["s_z2"], pp["x2_pub"]), curve.smul(sh["s_delta"], pp["x3_g"])),
-            curve.smul(sh["s_rv"], g),
-        ),
-        curve.smul(c, z_asp),
-    )
+    az_sum = curve.smul(sh["s_z2"], pp["x2_pub"])
+    if t_pt is not None:
+        az_sum = curve.add(az_sum, curve.smul(sh["s_delta"], pp["x3_g"]))
+    a_z = curve.sub(curve.sub(az_sum, curve.smul(sh["s_rv"], g)), curve.smul(c, z_asp))
     a_cm2 = curve.sub(
         curve.add(curve.smul(sh["s_m2"], sh["u_p"]), curve.smul(sh["s_z2"], h)),
         curve.smul(c, sh["c_m2"]),
@@ -5220,8 +4781,10 @@ def _oafe_verify_show_direct(
     a_nf = curve.sub(curve.smul(sh["s_m2"], h_nf), curve.smul(c, sh["nullifier"]))
     name_b = curve.name.encode("ascii")
     pp_b = b"".join(curve.compress(pp[k]) for k in ("c_x0", "x1_pub", "x2_pub", "x3_g", "x3_h"))
+    locked_flag = b"\x01" if t_pt is not None else b"\x00"
+    t_bytes = curve.compress(t_pt) if t_pt is not None else b""
     exp = curve.hash_to_scalar(
-        "BarkShield/OAFE/ShowDirect/v1",
+        "BarkShield/OAFE/ShowDirect/v2",
         [
             struct.pack(">I", len(name_b)),
             name_b,
@@ -5236,7 +4799,8 @@ def _oafe_verify_show_direct(
             curve.compress(sh["c_m2"]),
             curve.compress(sh["nullifier"]),
             curve.compress(sh["c_v"]),
-            curve.compress(sh["t_pt"]),
+            locked_flag,
+            t_bytes,
             curve.compress(a_z),
             curve.compress(a_cm2),
             curve.compress(a_nf),
@@ -5251,30 +4815,29 @@ def _oafe_verify_show_hidden(
     sk: Tuple[int, int, int, int],
     pp: Dict[str, Tuple[int, int]],
     sh: Dict[str, object],
+    locked: bool = True,
 ) -> bool:
     x0, x1, x2, x3 = sk
     g, h, h_nf = kvac_gens(curve)
-    z_asp = curve.sub(
-        curve.add(
-            curve.add(
-                curve.add(curve.smul(x0, sh["u_p"]), curve.smul(x1, sh["c_m1"])),
-                curve.smul(x2, sh["c_m2"]),
-            ),
-            curve.smul(x3, sh["t_pt"]),
-        ),
-        sh["c_v"],
+    t_pt = sh["t_pt"]
+    if locked:
+        if t_pt is None:
+            return False
+    else:
+        if t_pt is not None or sh["s_delta"] != 0:
+            return False
+    z_sum = curve.add(
+        curve.add(curve.smul(x0, sh["u_p"]), curve.smul(x1, sh["c_m1"])),
+        curve.smul(x2, sh["c_m2"]),
     )
+    if t_pt is not None:
+        z_sum = curve.add(z_sum, curve.smul(x3, t_pt))
+    z_asp = curve.sub(z_sum, sh["c_v"])
     c = sh["chal"]
-    a_z = curve.sub(
-        curve.sub(
-            curve.add(
-                curve.add(curve.smul(sh["s_z1"], pp["x1_pub"]), curve.smul(sh["s_z2"], pp["x2_pub"])),
-                curve.smul(sh["s_delta"], pp["x3_g"]),
-            ),
-            curve.smul(sh["s_rv"], g),
-        ),
-        curve.smul(c, z_asp),
-    )
+    az_sum = curve.add(curve.smul(sh["s_z1"], pp["x1_pub"]), curve.smul(sh["s_z2"], pp["x2_pub"]))
+    if t_pt is not None:
+        az_sum = curve.add(az_sum, curve.smul(sh["s_delta"], pp["x3_g"]))
+    a_z = curve.sub(curve.sub(az_sum, curve.smul(sh["s_rv"], g)), curve.smul(c, z_asp))
     a_cm1 = curve.sub(
         curve.add(curve.smul(sh["s_m1"], sh["u_p"]), curve.smul(sh["s_z1"], h)),
         curve.smul(c, sh["c_m1"]),
@@ -5290,8 +4853,10 @@ def _oafe_verify_show_hidden(
     )
     name_b = curve.name.encode("ascii")
     pp_b = b"".join(curve.compress(pp[k]) for k in ("c_x0", "x1_pub", "x2_pub", "x3_g", "x3_h"))
+    locked_flag = b"\x01" if t_pt is not None else b"\x00"
+    t_bytes = curve.compress(t_pt) if t_pt is not None else b""
     exp = curve.hash_to_scalar(
-        "BarkShield/OAFE/ShowHidden/v1",
+        "BarkShield/OAFE/ShowHidden/v2",
         [
             struct.pack(">I", len(name_b)),
             name_b,
@@ -5307,7 +4872,8 @@ def _oafe_verify_show_hidden(
             curve.compress(sh["nullifier"]),
             curve.compress(sh["c_v"]),
             curve.compress(sh["ped_val"]),
-            curve.compress(sh["t_pt"]),
+            locked_flag,
+            t_bytes,
             curve.compress(a_z),
             curve.compress(a_cm1),
             curve.compress(a_cm2),
@@ -5324,14 +4890,21 @@ def _oafe_verify_reissue(
     sk: Tuple[int, int, int, int],
     pp: Dict[str, Tuple[int, int]],
     raw: bytes,
+    locked: bool = True,
 ) -> Dict[str, object]:
     r = WireReader(raw, framed=True)
     asp_nonce = r.read_fixed(32)
+    public_out_sats = r.read_u64()
+    assert public_out_sats < VALUE_BOUND
+    if locked:
+        assert asp_nonce != b"\x00" * 32
+    else:
+        assert asp_nonce == b"\x00" * 32
     n_in = r.read_u32()
     assert 1 <= n_in <= 16
     inputs = [_oafe_decode_show_hidden(curve, r) for _ in range(n_in)]
     n_out = r.read_u32()
-    assert 1 <= n_out <= 4
+    assert 0 <= n_out <= 4
     out_commits = [r.read_point(curve) for _ in range(n_out)]
     n_req = r.read_u32()
     assert n_req == n_out
@@ -5342,34 +4915,46 @@ def _oafe_verify_reissue(
     n_br = r.read_u32()
     assert n_br == n_out
     out_br = [r.read_scalar(curve) for _ in range(n_br)]
-    bp_raw = r.read_bytes()
+    rp_flag = r.read_u8()
+    if rp_flag == 0:
+        assert n_out == 0
+        bp_raw: Optional[bytes] = None
+    elif rp_flag == 1:
+        assert n_out > 0
+        bp_raw = r.read_bytes()
+    else:
+        raise ValueError("invalid HaReissueRequest range_proof flag")
     bal_chal = r.read_scalar(curve)
     bal_resp = r.read_scalar(curve)
     r.ensure_eof()
 
     g, h, _ = kvac_gens(curve)
     for idx, inp in enumerate(inputs):
-        assert _oafe_verify_show_hidden(curve, ctx + struct.pack(">I", idx), sk, pp, inp)
+        assert _oafe_verify_show_hidden(curve, ctx + struct.pack(">I", idx), sk, pp, inp, locked=locked)
 
-    m_pow2 = 1 << (n_out - 1).bit_length()
-    bp_g, bp_h, bp_gh = compute_bp_gens(curve, 64 * m_pow2)
-    assert verify_bulletproof_crypto(curve, bp_g, bp_h, bp_gh, g, h, out_commits, ctx, bp_raw, m_pow2)
+    if bp_raw is not None:
+        m_pow2 = 1 << (n_out - 1).bit_length()
+        bp_g, bp_h, bp_gh = compute_bp_gens(curve, 64 * m_pow2)
+        assert verify_bulletproof_crypto(curve, bp_g, bp_h, bp_gh, g, h, out_commits, ctx, bp_raw, m_pow2)
 
     delta_ped = None
     for inp in inputs:
         delta_ped = curve.add(delta_ped, inp["ped_val"])
     for c_pt in out_commits:
         delta_ped = curve.sub(delta_ped, c_pt)
+    if public_out_sats > 0:
+        delta_ped = curve.sub(delta_ped, curve.smul(public_out_sats, g))
     t_bal = curve.sub(curve.smul(bal_resp, h), curve.smul(bal_chal, delta_ped))
     name_b = curve.name.encode("ascii")
     exp_bal = curve.hash_to_scalar(
-        "BarkShield/OAFE/Reissue/Bal/v1",
+        "BarkShield/OAFE/Reissue/Bal/v2",
         [
             struct.pack(">I", len(name_b)),
             name_b,
             struct.pack(">I", len(ctx)),
             ctx,
             asp_nonce,
+            struct.pack(">Q", public_out_sats),
             curve.compress(h),
             curve.compress(delta_ped),
             curve.compress(t_bal),
@@ -5405,7 +4990,16 @@ def _oafe_verify_reissue(
             ],
         )
         assert exp_b == out_bc[j]
-    return {"asp_nonce": asp_nonce, "inputs": inputs, "out_reqs": out_reqs, "out_commits": out_commits, "out_bc": out_bc, "out_br": out_br, "bp_raw": bp_raw}
+    return {
+        "asp_nonce": asp_nonce,
+        "public_out_sats": public_out_sats,
+        "inputs": inputs,
+        "out_reqs": out_reqs,
+        "out_commits": out_commits,
+        "out_bc": out_bc,
+        "out_br": out_br,
+        "bp_raw": bp_raw,
+    }
 
 
 def _oafe_verify_adaptor_presig(
@@ -5558,7 +5152,18 @@ def verify_section_8(vectors: Dict[str, object]) -> int:
     p521_sh = _oafe_decode_show_direct(NIST_P521, bytes.fromhex(vp["show_direct_wire_hex"]))  # type: ignore[index]
     assert _oafe_verify_show_direct(NIST_P521, p521_ctx, p521_sk, p521_pp, p521_sh)
 
-    # 9 negative tamper checks
+    # Section 8 accountability: RoundParams/v6 (500 B BIP-340), OutputInclusionReceipt (196 B), EquivocationFraudProof (418 B Proposal/v4)
+    rp8_raw = bytes.fromhex(v["round_params_wire_hex"])  # type: ignore[index]
+    assert len(rp8_raw) == 500
+    rp8 = _verify_round_params_v6(rp8_raw, expected_signer_tag=1)
+    rc8_raw = bytes.fromhex(v["receipt_wire_hex"])  # type: ignore[index]
+    assert len(rc8_raw) == 196
+    _verify_output_receipt_v3(rc8_raw, rp8["asp_pk"], signer_tag=1)  # type: ignore[arg-type]
+    fr8_raw = bytes.fromhex(v["equivocation_fraud_wire_hex"])  # type: ignore[index]
+    assert len(fr8_raw) == 418
+    assert _verify_equivocation_fraud_proof(fr8_raw, rp8["asp_pk"], signer_tag=1)  # type: ignore[arg-type]
+
+    # 10 negative tamper checks
     neg = 0
     for fld in ("s_r_iss", "s_asp", "s_x3"):
         bad = dict(resp1)
@@ -5581,13 +5186,13 @@ def verify_section_8(vectors: Dict[str, object]) -> int:
     bad_sy["s_y"] = 1
     assert not _oafe_verify_honest_issue(SECP256K1, ctx, pp, req1, bad_sy, False)
     neg += 1
-    # Tampered OafeReissue out_bind_resp rejected (exact offset before length-prefixed bp_raw + bal_chal + bal_resp)
+    # Tampered OafeReissue out_bind_resp rejected (exact offset before 1-byte rp_flag + length-prefixed bp_raw + bal_chal + bal_resp)
     bad_br = bytearray(re_raw)
-    bind_resp_off = len(re_raw) - 64 - 4 - len(re_obj["bp_raw"]) - 1  # type: ignore[arg-type]
+    bind_resp_off = len(re_raw) - 64 - 4 - len(re_obj["bp_raw"]) - 1 - 1  # type: ignore[arg-type]
     bad_br[bind_resp_off] ^= 0x01
     re_failed = False
     try:
-        _oafe_verify_reissue(SECP256K1, re_ctx, sk, pp, bytes(bad_br))
+        _oafe_verify_reissue(SECP256K1, re_ctx, sk, pp, bytes(bad_br), locked=True)
     except (AssertionError, ValueError):
         re_failed = True
     assert re_failed
@@ -5600,10 +5205,15 @@ def verify_section_8(vectors: Dict[str, object]) -> int:
     bad_ff[-1] ^= 0x01
     assert not bip340_verify(old_ctx["agg_xonly"], ff_sh, bytes(bad_ff))  # type: ignore[arg-type]
     neg += 1
+    # Tampered EquivocationFraudProof proposal sig rejected
+    bad_fr = bytearray(fr8_raw)
+    bad_fr[-1] ^= 0x01
+    assert not _verify_equivocation_fraud_proof(bytes(bad_fr), rp8["asp_pk"], signer_tag=1)  # type: ignore[arg-type]
+    neg += 1
 
     ms = (time.perf_counter() - t0) * 1000.0
     print(
-        f"[PASS] 8. HA-KVAC OAFE (secp256k1 Phase 1-4 + 1->2 Reissue + NIST P-521) ({ms:.1f} ms): "
+        f"[PASS] 8. HA-KVAC OAFE (secp256k1 Phase 1-4 + 1->2 Reissue + RoundParams/v6 + FraudProof + NIST P-521) ({ms:.1f} ms): "
         f"zero-conn tx_round=154 vB, BIP-341 sighashes, AggBP51 reissue, y_batch extract, {neg}/{neg} negative tamper checks PASS"
     )
     return neg

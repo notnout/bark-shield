@@ -15,9 +15,10 @@ use ark_shield_core::cred_backend::{
 };
 use ark_shield_core::group_trait::{CurvePoint, PrimeGroup, PrimeScalar};
 use ark_shield_core::kvac::{
-    build_show_presentation, create_blind_issue_request, issuer_blind_issue, prove_value_reissue,
-    prove_value_reissue_compact, user_verify_and_unblind, verify_show_presentation,
-    verify_value_reissue, AntiDosPresentation, IssuerSecretKey, KvacGens,
+    ha_build_reissue_request_unlocked, ha_build_show_unlocked, ha_create_blind_issue_request,
+    ha_issuer_blind_issue_unlocked, ha_process_reissue_unlocked, ha_reissue_output_ctx,
+    ha_user_verify_and_unblind_unlocked, ha_verify_reissue_unlocked, ha_verify_show_direct,
+    AntiDosPresentation, HaIssuerSecretKey, KvacGens,
 };
 use ark_shield_core::p521_group::P521Group;
 use ark_shield_core::ptlc::{
@@ -47,102 +48,96 @@ use ark_shield_core::ws_ark::{
     WsArkCoordinator,
 };
 
-/// Generic helper proving CMZ14 KVAC full lifecycle + adversarial rejection on ANY `PrimeGroup`!
+/// Generic helper proving unified unlocked `HA-KVAC` full lifecycle + adversarial rejection on ANY `PrimeGroup`!
 fn run_generic_kvac_lifecycle_and_attacks<G: PrimeGroup>(seed: u64) {
     let mut rng = StdRng::seed_from_u64(seed);
     let gens = KvacGens::<G>::standard();
-    let sk = IssuerSecretKey::<G>::random(&mut rng);
+    let sk = HaIssuerSecretKey::<G>::random(&mut rng);
     let pp = sk.public_params(&gens);
     let ctx = b"test-kvac-lifecycle";
 
     // 1. Issue two blind value credentials: 137,419 sat and 62,581 sat (sum = 200,000 sat)
-    let s1 = G::Scalar::random(&mut rng);
-    let s2 = G::Scalar::random(&mut rng);
-    let (req1, st1) =
-        create_blind_issue_request::<G, _>(&mut rng, G::Scalar::from_u64(137_419), s1, true, ctx);
-    let (req2, st2) =
-        create_blind_issue_request::<G, _>(&mut rng, G::Scalar::from_u64(62_581), s2, true, ctx);
+    let (req1, st1, _) =
+        ha_create_blind_issue_request::<G, _>(&mut rng, 137_419, true, ctx).unwrap();
+    let (req2, st2, _) =
+        ha_create_blind_issue_request::<G, _>(&mut rng, 62_581, true, ctx).unwrap();
 
-    let resp1 = issuer_blind_issue(&mut rng, &gens, &sk, &req1, ctx).unwrap();
-    let resp2 = issuer_blind_issue(&mut rng, &gens, &sk, &req2, ctx).unwrap();
+    let resp1 = ha_issuer_blind_issue_unlocked(&mut rng, &sk, &req1, ctx).unwrap();
+    let resp2 = ha_issuer_blind_issue_unlocked(&mut rng, &sk, &req2, ctx).unwrap();
 
     // 2. Adversarial test: Malicious ASP tries rogue-key user tagging (`x1' = x1 + 1`)!
     let mut rogue_sk = sk.clone();
     rogue_sk.x1 = rogue_sk.x1.add(G::Scalar::ONE);
-    let rogue_resp = issuer_blind_issue(&mut rng, &gens, &rogue_sk, &req1, ctx).unwrap();
+    let rogue_resp = ha_issuer_blind_issue_unlocked(&mut rng, &rogue_sk, &req1, ctx).unwrap();
     assert!(
-        user_verify_and_unblind(&gens, &pp, &req1, &rogue_resp, &st1, ctx).is_err(),
+        ha_user_verify_and_unblind_unlocked(&pp, &req1, &rogue_resp, &st1, 137_419, ctx).is_err(),
         "{}: Honest-Issuance NIZK MUST reject ASP rogue-key tagging!",
         G::NAME
     );
 
     // 3. Honest unblinding succeeds
-    let cred1 = user_verify_and_unblind(&gens, &pp, &req1, &resp1, &st1, ctx).unwrap();
-    let cred2 = user_verify_and_unblind(&gens, &pp, &req2, &resp2, &st2, ctx).unwrap();
+    let cred1 =
+        ha_user_verify_and_unblind_unlocked(&pp, &req1, &resp1, &st1, 137_419, ctx).unwrap();
+    let cred2 =
+        ha_user_verify_and_unblind_unlocked(&pp, &req2, &resp2, &st2, 62_581, ctx).unwrap();
 
-    // 4. N-to-M variable-amount split/merge: 137,419 + 62,581 -> 100,000 public + (50,000 + 49,500) hidden + 500 fee
-    let s_out1 = G::Scalar::random(&mut rng);
-    let s_out2 = G::Scalar::random(&mut rng);
+    // 4. N-to-M variable-amount split/merge: 137,419 + 62,581 -> 100,000 public + (50,000 + 50,000) hidden (fee structurally 0!)
     let t0 = Instant::now();
-    let (reissue, out_states) = prove_value_reissue(
+    let (reissue, out_states) = ha_build_reissue_request_unlocked(
         &mut rng,
-        &gens,
         &pp,
-        &[cred1.clone(), cred2.clone()],
-        &[(50_000, s_out1), (49_500, s_out2)],
+        &[&cred1, &cred2],
+        &[50_000, 50_000],
         100_000,
-        500,
         ctx,
     )
     .unwrap();
     let prove_ms = t0.elapsed().as_secs_f64() * 1000.0;
 
     let t1 = Instant::now();
-    verify_value_reissue(&gens, &sk, &reissue, ctx).unwrap();
+    let (chg_resps, _) = ha_process_reissue_unlocked(&mut rng, &sk, &reissue, ctx).unwrap();
     let verify_ms = t1.elapsed().as_secs_f64() * 1000.0;
 
     // Issue the 2 hidden change credentials and verify they spend cleanly too!
-    let chg_resp1 =
-        issuer_blind_issue(&mut rng, &gens, &sk, &reissue.outputs[0].issue_req, ctx).unwrap();
-    let chg_cred1 = user_verify_and_unblind(
-        &gens,
+    let out_ctx0 = ha_reissue_output_ctx(ctx, 0);
+    let chg_cred1 = ha_user_verify_and_unblind_unlocked(
         &pp,
-        &reissue.outputs[0].issue_req,
-        &chg_resp1,
+        &reissue.out_requests[0],
+        &chg_resps[0],
         &out_states[0],
-        ctx,
+        50_000,
+        &out_ctx0,
     )
     .unwrap();
-    let (chg_show, _) = build_show_presentation(&mut rng, &gens, &pp, &chg_cred1, false, None, ctx);
-    assert!(verify_show_presentation(&gens, &sk, &chg_show, ctx));
+    let chg_show = ha_build_show_unlocked(&mut rng, &pp, &chg_cred1, ctx).unwrap();
+    assert!(ha_verify_show_direct(&sk, &chg_show, ctx));
 
     // 5. Adversarial test: Forged / tampered MAC (ROS-style linear combination forgery attempt)
     let mut forged_cred = cred1.clone();
-    forged_cred.u_prime = forged_cred.u_prime.add(G::Point::GENERATOR);
-    let (forged_show, _) =
-        build_show_presentation(&mut rng, &gens, &pp, &forged_cred, false, None, ctx);
+    forged_cred.v = forged_cred.v.add(G::Point::GENERATOR);
+    let forged_show = ha_build_show_unlocked(&mut rng, &pp, &forged_cred, ctx).unwrap();
     assert!(
-        !verify_show_presentation(&gens, &sk, &forged_show, ctx),
-        "{}: Forged CMZ14 MAC MUST be rejected!",
+        !ha_verify_show_direct(&sk, &forged_show, ctx),
+        "{}: Forged HA-KVAC MAC MUST be rejected!",
         G::NAME
     );
 
     // 6. Adversarial test: Balance inflation (+1 sat out of thin air) MUST fail!
     let mut inflated = reissue.clone();
     inflated.public_out_sats += 1;
-    assert!(verify_value_reissue(&gens, &sk, &inflated, ctx).is_err());
+    assert!(ha_verify_reissue_unlocked(&sk, &inflated, ctx).is_err());
 
-    // 7. Adversarial test: Tampered 51-bit range proof (negative-sat wraparound attempt) MUST fail!
+    // 7. Adversarial test: Tampered AggregatedBulletproof51 (negative-sat wraparound attempt) MUST fail!
     let mut bad_range = reissue.clone();
-    bad_range.outputs[0].range_proof.bits[0].s0 =
-        bad_range.outputs[0].range_proof.bits[0].s0.add(G::Scalar::ONE);
-    assert!(verify_value_reissue(&gens, &sk, &bad_range, ctx).is_err());
+    let bp = bad_range.range_proof.as_mut().unwrap();
+    bp.a_final = bp.a_final.add(G::Scalar::ONE);
+    assert!(ha_verify_reissue_unlocked(&sk, &bad_range, ctx).is_err());
 
     // 8. Adversarial test: Re-randomized double-spend emits IDENTICAL nullifier!
-    let (show_a, _) = build_show_presentation(&mut rng, &gens, &pp, &cred1, false, None, ctx);
-    let (show_b, _) = build_show_presentation(&mut rng, &gens, &pp, &cred1, false, None, ctx);
-    assert_ne!(show_a.u_bar, show_b.u_bar, "Re-randomized U_bar must differ");
-    assert_ne!(show_a.c_m1, show_b.c_m1, "Re-randomized C_m1 must differ");
+    let show_a = ha_build_show_unlocked(&mut rng, &pp, &cred1, ctx).unwrap();
+    let show_b = ha_build_show_unlocked(&mut rng, &pp, &cred1, ctx).unwrap();
+    assert_ne!(show_a.u_p, show_b.u_p, "Re-randomized U' must differ");
+    assert_ne!(show_a.c_m2, show_b.c_m2, "Re-randomized C_m2 must differ");
     assert_eq!(
         show_a.nullifier, show_b.nullifier,
         "Same credential serial MUST emit identical nullifier across re-randomizations!"
@@ -151,15 +146,15 @@ fn run_generic_kvac_lifecycle_and_attacks<G: PrimeGroup>(seed: u64) {
     // 9. Anonymous Inbound-LN Anti-DoS Ticket lifecycle + double-spend + expiry checks
     let mut backend = CmzKvacBackend::<G>::new(&mut rng);
     let ad_pp = backend.antidos_public_params();
-    let ad_serial = G::Scalar::random(&mut rng);
     let ad_ctx = b"antidos-epoch-10";
-    let (ad_req, ad_st) =
-        create_blind_issue_request::<G, _>(&mut rng, G::Scalar::from_u64(10), ad_serial, true, ad_ctx);
+    let (ad_req, ad_st, _) =
+        ha_create_blind_issue_request::<G, _>(&mut rng, 10, true, ad_ctx).unwrap();
     let ad_resp = backend.issue_antidos_ticket(&mut rng, &ad_req, 10, ad_ctx).unwrap();
-    let ad_cred = user_verify_and_unblind(&backend.gens, &ad_pp, &ad_req, &ad_resp, &ad_st, ad_ctx).unwrap();
+    let ad_cred =
+        ha_user_verify_and_unblind_unlocked(&ad_pp, &ad_req, &ad_resp, &ad_st, 10, ad_ctx).unwrap();
 
     let payment_hash = tagged_hash("test-invoice", &[b"bob-coffee"]);
-    let ad_pres = AntiDosPresentation::build(&mut rng, &backend.gens, &ad_pp, &ad_cred, 10, payment_hash);
+    let ad_pres = AntiDosPresentation::build(&mut rng, &ad_pp, &ad_cred, 10, payment_hash).unwrap();
     // Expired epoch rejected
     assert!(backend.verify_and_spend_antidos(&ad_pres, 11).is_err());
     // Valid epoch accepted
@@ -167,20 +162,18 @@ fn run_generic_kvac_lifecycle_and_attacks<G: PrimeGroup>(seed: u64) {
     // Re-randomized replay on different payment_hash rejected (burned nullifier!)
     let ad_replay = AntiDosPresentation::build(
         &mut rng,
-        &backend.gens,
         &ad_pp,
         &ad_cred,
         10,
         tagged_hash("test-invoice", &[b"bob-second-try"]),
-    );
+    )
+    .unwrap();
     assert!(backend.verify_and_spend_antidos(&ad_replay, 10).is_err());
 
-    let show_bytes = show_a.serialized_size_bytes();
-    let range_bytes = reissue.outputs[0].range_proof.serialized_size_bytes();
+    let range_bytes = reissue.range_proof.as_ref().unwrap().serialized_size_bytes();
     println!(
-        "[KVAC {}] Show={} B | Range51={} B | 2-to-3 Reissue prove={:.2} ms, verify={:.2} ms",
+        "[HA-KVAC {}] AggBP51={} B | 2-to-3 Reissue prove={:.2} ms, verify={:.2} ms",
         G::NAME,
-        show_bytes,
         range_bytes,
         prove_ms,
         verify_ms
@@ -568,8 +561,8 @@ fn run_ws_ark_e2e_round<G: PrimeGroup, S: ReceiptSigner>(
         nonce_store: CrashSafeNonceStore,
         tree_nonce_id: u64,
         tree_pub_nonce: MuSig2PubNonce,
-        val_cred: ark_shield_core::kvac::Credential<G>,
-        antidos_cred: ark_shield_core::kvac::Credential<G>,
+        val_cred: ark_shield_core::kvac::HaCredential<G>,
+        antidos_cred: ark_shield_core::kvac::HaCredential<G>,
         expected_outputs: Vec<ark_shield_core::ws_ark::AnonOutputSpec>,
         receipts: Vec<ark_shield_core::ws_ark::OutputInclusionReceipt>,
     }
@@ -591,22 +584,10 @@ fn run_ws_ark_e2e_round<G: PrimeGroup, S: ReceiptSigner>(
         let prev_outpoint = OutPoint::new(Txid::from_byte_array(vtxo_id), 0);
         let amount_sat = 100_500u64; // net = 100,000 sat after 500 sat fee
 
-        let val_serial = G::Scalar::random(&mut rng);
-        let (val_req, val_st) = create_blind_issue_request::<G, _>(
-            &mut rng,
-            G::Scalar::from_u64(100_000),
-            val_serial,
-            true,
-            &p1_ctx,
-        );
-        let ad_serial = G::Scalar::random(&mut rng);
-        let (ad_req, ad_st) = create_blind_issue_request::<G, _>(
-            &mut rng,
-            G::Scalar::from_u64(100),
-            ad_serial,
-            true,
-            &ad_ctx,
-        );
+        let (val_req, val_st, _) =
+            ha_create_blind_issue_request::<G, _>(&mut rng, 100_000, true, &p1_ctx).unwrap();
+        let (ad_req, ad_st, _) =
+            ha_create_blind_issue_request::<G, _>(&mut rng, 100, true, &ad_ctx).unwrap();
         let anti_dos_reqs = vec![ad_req.clone()];
         let own_msg = input_attestation_digest(
             &coord.params.digest(),
@@ -634,15 +615,16 @@ fn run_ws_ark_e2e_round<G: PrimeGroup, S: ReceiptSigner>(
             anti_dos_reqs,
         };
         let (val_resp, ad_resps) = coord.register_input(&mut rng, reg).unwrap();
-        let val_cred =
-            user_verify_and_unblind(&coord.gens, &val_pp, &val_req, &val_resp, &val_st, &p1_ctx)
-                .unwrap();
-        let antidos_cred = user_verify_and_unblind(
-            &coord.gens,
+        let val_cred = ha_user_verify_and_unblind_unlocked(
+            &val_pp, &val_req, &val_resp, &val_st, 100_000, &p1_ctx,
+        )
+        .unwrap();
+        let antidos_cred = ha_user_verify_and_unblind_unlocked(
             &ad_pp,
             &ad_req,
             &ad_resps[0],
             &ad_st,
+            100,
             &ad_ctx,
         )
         .unwrap();
@@ -675,19 +657,15 @@ fn run_ws_ark_e2e_round<G: PrimeGroup, S: ReceiptSigner>(
         let out_pk2 = Point::GENERATOR.smul(Scalar::random(&mut rng));
         let eph_pk1 = Point::GENERATOR.smul(Scalar::random(&mut rng));
         let eph_pk2 = Point::GENERATOR.smul(Scalar::random(&mut rng));
-        let chg_serial = G::Scalar::random(&mut rng);
         let p2_ctx1 = coord.phase2_context_for_output(out_pk1, eph_pk1);
         let p2_ctx2 = coord.phase2_context_for_output(out_pk2, eph_pk2);
-
         // Split 100k -> 50k public output + 50k hidden credential (bound to `(out_pk1, eph_pk1)`!)
-        let (reissue1, chg_states) = prove_value_reissue_compact(
+        let (reissue1, chg_states) = ha_build_reissue_request_unlocked(
             &mut rng,
-            &coord.gens,
             &val_pp,
-            &[u.val_cred.clone()],
-            &[(50_000, chg_serial)],
+            &[&u.val_cred],
+            &[50_000],
             50_000,
-            0,
             &p2_ctx1,
         )
         .unwrap();
@@ -712,23 +690,22 @@ fn run_ws_ark_e2e_round<G: PrimeGroup, S: ReceiptSigner>(
             .is_err());
 
         // Redeem the 50k hidden credential over a SECOND anonymous circuit (bound to `(out_pk2, eph_pk2)`!)
-        let cred_50k = user_verify_and_unblind(
-            &coord.gens,
+        let out_ctx0 = ha_reissue_output_ctx(&p2_ctx1, 0);
+        let cred_50k = ha_user_verify_and_unblind_unlocked(
             &val_pp,
-            &reissue1.outputs[0].issue_req,
+            &reissue1.out_requests[0],
             &chg_resps[0],
             &chg_states[0],
-            &p2_ctx1,
+            50_000,
+            &out_ctx0,
         )
         .unwrap();
-        let (reissue2, _) = prove_value_reissue_compact(
+        let (reissue2, _) = ha_build_reissue_request_unlocked(
             &mut rng,
-            &coord.gens,
             &val_pp,
-            &[cred_50k],
+            &[&cred_50k],
             &[],
             50_000,
-            0,
             &p2_ctx2,
         )
         .unwrap();
@@ -861,14 +838,14 @@ fn run_ws_ark_e2e_round<G: PrimeGroup, S: ReceiptSigner>(
     let mut spent_ad_nfs = HashSet::new();
     let ad_pres = AntiDosPresentation::build(
         &mut rng,
-        &coord.gens,
         &ad_pp,
         &users[0].antidos_cred,
         100,
         tagged_hash("ln-recv", &[b"anonymous-invoice-1"]),
-    );
+    )
+    .unwrap();
     ad_pres
-        .verify(&coord.gens, &coord.kvac_antidos_sk, 100, &mut spent_ad_nfs)
+        .verify(&coord.kvac_antidos_sk, 100, &mut spent_ad_nfs)
         .unwrap();
 
     println!(
@@ -934,14 +911,9 @@ fn test_ws_ark_adversarial_blame_and_equivocation_fraud_proof() {
         rng.fill_bytes(&mut vid);
         let prev_outpoint = OutPoint::new(Txid::from_byte_array(vid), 0);
         let amount_sat = 50_500u64;
-        let ser = Scalar::random(&mut rng);
-        let (val_req, val_st) = create_blind_issue_request::<Secp256k1Group, _>(
-            &mut rng,
-            Scalar::from_u64(50_000),
-            ser,
-            true,
-            &p1_ctx,
-        );
+        let (val_req, val_st, _) =
+            ha_create_blind_issue_request::<Secp256k1Group, _>(&mut rng, 50_000, true, &p1_ctx)
+                .unwrap();
         let own_msg = input_attestation_digest(
             &coord.params.digest(),
             &vid,
@@ -971,9 +943,10 @@ fn test_ws_ark_adversarial_blame_and_equivocation_fraud_proof() {
                 },
             )
             .unwrap();
-        let cred =
-            user_verify_and_unblind(&coord.gens, &val_pp, &val_req, &resp, &val_st, &p1_ctx)
-                .unwrap();
+        let cred = ha_user_verify_and_unblind_unlocked(
+            &val_pp, &val_req, &resp, &val_st, 50_000, &p1_ctx,
+        )
+        .unwrap();
         vtxo_ids.push(vid);
         cosigner_secs.push(cosigner_secret);
         cosigner_pks.push(cosigner_pk);
@@ -986,14 +959,12 @@ fn test_ws_ark_adversarial_blame_and_equivocation_fraud_proof() {
         let out_pk = Point::GENERATOR.smul(Scalar::random(&mut rng));
         let eph_pk = Point::GENERATOR.smul(Scalar::random(&mut rng));
         let p2_ctx = coord.phase2_context_for_output(out_pk, eph_pk);
-        let (reissue, _) = prove_value_reissue_compact(
+        let (reissue, _) = ha_build_reissue_request_unlocked(
             &mut rng,
-            &coord.gens,
             &val_pp,
-            std::slice::from_ref(cred),
+            &[cred],
             &[],
             50_000,
-            0,
             &p2_ctx,
         )
         .unwrap();

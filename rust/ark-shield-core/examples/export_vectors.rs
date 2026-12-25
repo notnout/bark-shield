@@ -9,7 +9,8 @@
 //! 4. `shrincs_vectors` (48B pk, height-11 2,048-leaf 1,461B stateful WOTS+C sig using `Node/v3` height+index
 //!    domain separation, strictly one-time 2,369B FORS fallback using `FORS/Node/v3` — 128-bit classical / 64-bit Grover PQ)
 //! 5. `bulletproof_vectors` (`secp256k1` 688B, `P-521` 1,402B, `AggregatedBulletproof51` `m=4` 820B,
-//!    plus `BSHW` v1 `RoundParams/v5`, `OutputInclusionReceipt`, `ValueReissueProof`, and 9-equation `HonestIssue/v3`)
+//!    plus `BSHW` v1 `RoundParams/v6`, `OutputInclusionReceipt`, unified unlocked `HaReissueRequest`,
+//!    unified unlocked `HonestIssue/v2`, and `314 B` `AntiDosPresentation`)
 //! 6. `interactive_connector_gate_vector` (honest pre-broadcast connector forfeit gate)
 //! 7. `whir_stark_pq_vector` (real `log_w = 18` `Pq100` `1-in/1-chg/depth-10` `BSPQ` WHIR-STARK proof
 //!    with updated `MERKLE_NODE_IV = SHA256("BarkShield/WHIR/MerkleNode/IV/v1")`)
@@ -40,14 +41,15 @@ use ark_shield_core::cred_backend::{
 };
 use ark_shield_core::group_trait::{CurvePoint, PrimeGroup, PrimeScalar};
 use ark_shield_core::kvac::{
-    create_blind_issue_request, issuer_blind_issue, prove_value_reissue_compact,
-    user_verify_and_unblind, verify_value_reissue, IssuerSecretKey, KvacGens, ValueReissueProof,
+    ha_build_reissue_request, ha_build_reissue_request_unlocked, ha_build_show_direct,
+    ha_create_blind_issue_request, ha_issuer_blind_issue, ha_issuer_blind_issue_unlocked,
+    ha_user_verify_and_unblind, ha_user_verify_and_unblind_unlocked, ha_verify_reissue_unlocked,
+    AntiDosPresentation, HaIssuerSecretKey, HaReissueRequest, KvacGens,
 };
 use ark_shield_core::oafe::{
-    build_oafe_round_tx, complete_and_verify_leaf_claim, ha_build_reissue_request,
-    ha_build_show_direct, ha_create_blind_issue_request, ha_issuer_blind_issue,
-    ha_user_verify_and_unblind, run_user_phase1_and_2b, run_user_phase4_forfeit,
-    verify_all_leaf_adaptors, HaIssuerSecretKey, HarkAdaptorLeafPolicy, OafeCoordinator, OldVtxo,
+    build_oafe_round_tx, complete_and_verify_leaf_claim, run_user_phase1_and_2b,
+    run_user_phase4_forfeit, verify_all_leaf_adaptors, HarkAdaptorLeafPolicy, OafeCoordinator,
+    OldVtxo,
 };
 use ark_shield_core::p521_group::{P521Group, P521Point, P521Scalar};
 use ark_shield_core::ptlc::{
@@ -62,7 +64,7 @@ use ark_shield_core::secp_group::{tagged_hash, Point, Scalar, Secp256k1Group};
 use ark_shield_core::session::bark_adapter::{
     ConnectorGateOutcome, InteractiveConnectorForfeitGate,
 };
-use ark_shield_core::signer::{ReceiptSigner, ShrincsHashSigner};
+use ark_shield_core::signer::{Bip340SchnorrSigner, ReceiptSigner, ShrincsHashSigner};
 use ark_shield_core::wallet_policy::{
     count_mod500_complement_pairs, decompose_canonical_denoms, decompose_strict_canonical,
     plan_arbitrary_blinded_send, ArbitrarySendPolicyCore, StealthKeypair, StealthOutput,
@@ -76,8 +78,9 @@ use ark_shield_core::whir_stark::voucher_circuit::{
 };
 use ark_shield_core::wire::{CanonicalWire, WIRE_VERSION};
 use ark_shield_core::ws_ark::{
-    blame_abort_digest, build_connector_forfeit_tx, pubkey_vtxo_txout, AnonOutputSpec,
-    OutputInclusionReceipt, RoundParams, WsArkCoordinator, P2TR_DUST_SAT,
+    blame_abort_digest, build_connector_forfeit_tx, proposal_digest, pubkey_vtxo_txout,
+    AnonOutputSpec, EquivocationFraudProof, OutputInclusionReceipt, RoundParams, WsArkCoordinator,
+    P2TR_DUST_SAT,
 };
 
 fn hex_encode(bytes: &[u8]) -> String {
@@ -165,7 +168,7 @@ fn main() {
 
     let th_cases: [(&str, Vec<u8>); 6] = [
         ("BIP0340/challenge", b"bark-shield-bip340-vector".to_vec()),
-        ("BarkShield/WS-Ark/RoundParams/v5", b"round-params-vector".to_vec()),
+        ("BarkShield/WS-Ark/RoundParams/v6", b"round-params-vector".to_vec()),
         ("BarkShield/PQ/Leaf/v1", {
             let mut m = 100_000u64.to_be_bytes().to_vec();
             m.extend_from_slice(&[0x11u8; 32]);
@@ -692,49 +695,70 @@ fn main() {
     assert_eq!(dec_receipt, receipt);
     assert!(dec_receipt.verify::<ShrincsHashSigner>(&coord.params.asp_receipt_pk));
 
-    let kvac_sk = IssuerSecretKey::<Secp256k1Group>::random(&mut bp_rng);
+    let kvac_sk = HaIssuerSecretKey::<Secp256k1Group>::random(&mut bp_rng);
     let kvac_pp = kvac_sk.public_params(&secp_gens);
     let kvac_pp_wire = kvac_pp.to_wire_bytes();
     let reissue_ctx = b"vec-p2";
     let honest_issue_ctx = b"vec-p1";
-    let v_serial = Scalar::random(&mut bp_rng);
-    let (v_req, v_st) = create_blind_issue_request::<Secp256k1Group, _>(
+    let (v_req, v_st, _) = ha_create_blind_issue_request::<Secp256k1Group, _>(
         &mut bp_rng,
-        Scalar::from_u64(100_000),
-        v_serial,
+        100_000,
         true,
         honest_issue_ctx,
-    );
+    )
+    .unwrap();
     let v_resp =
-        issuer_blind_issue(&mut bp_rng, &secp_gens, &kvac_sk, &v_req, honest_issue_ctx).unwrap();
-    let v_cred = user_verify_and_unblind(
-        &secp_gens,
+        ha_issuer_blind_issue_unlocked(&mut bp_rng, &kvac_sk, &v_req, honest_issue_ctx).unwrap();
+    let v_cred = ha_user_verify_and_unblind_unlocked(
         &kvac_pp,
         &v_req,
         &v_resp,
         &v_st,
+        100_000,
         honest_issue_ctx,
     )
     .unwrap();
     let honest_issue_req_wire = v_req.to_wire_bytes();
     let honest_issue_resp_wire = v_resp.to_wire_bytes();
-    let chg_serial = Scalar::random(&mut bp_rng);
-    let (reissue_compact, _) = prove_value_reissue_compact(
+    let (reissue_compact, _) = ha_build_reissue_request_unlocked(
         &mut bp_rng,
-        &secp_gens,
         &kvac_pp,
-        &[v_cred],
-        &[(50_000, chg_serial)],
+        &[&v_cred],
+        &[50_000],
         50_000,
-        0,
         reissue_ctx,
     )
     .unwrap();
     let wire_reissue_compact = reissue_compact.to_wire_bytes();
-    let dec_reissue = ValueReissueProof::<Secp256k1Group>::from_wire_bytes(&wire_reissue_compact)
-        .expect("decode compact reissue");
-    verify_value_reissue(&secp_gens, &kvac_sk, &dec_reissue, reissue_ctx)
-        .expect("verify compact reissue");
+    let dec_reissue = HaReissueRequest::<Secp256k1Group>::from_wire_bytes(&wire_reissue_compact)
+        .expect("decode unified reissue");
+    ha_verify_reissue_unlocked(&kvac_sk, &dec_reissue, reissue_ctx)
+        .expect("verify unified reissue");
+
+    // Unlocked epoch-scoped AntiDosPresentation vector (314 B BSHW v1)
+    let ad_epoch = 77u64;
+    let ad_issue_ctx = b"vec-ad-issue";
+    let ad_pay_hash = [0x9Au8; 32];
+    let (ad_req, ad_st, _) =
+        ha_create_blind_issue_request::<Secp256k1Group, _>(&mut bp_rng, ad_epoch, true, ad_issue_ctx)
+            .unwrap();
+    let ad_resp =
+        ha_issuer_blind_issue_unlocked(&mut bp_rng, &kvac_sk, &ad_req, ad_issue_ctx).unwrap();
+    let ad_cred = ha_user_verify_and_unblind_unlocked(
+        &kvac_pp,
+        &ad_req,
+        &ad_resp,
+        &ad_st,
+        ad_epoch,
+        ad_issue_ctx,
+    )
+    .unwrap();
+    let ad_pres =
+        AntiDosPresentation::build(&mut bp_rng, &kvac_pp, &ad_cred, ad_epoch, ad_pay_hash)
+            .unwrap();
+    let ad_pres_wire = ad_pres.to_wire_bytes();
+    assert_eq!(ad_pres_wire.len(), 314);
+    let ad_pres_wire_hex = hex_encode(&ad_pres_wire);
 
     // ========================================================================
     // 6. InteractiveConnectorForfeitGate Pre-Broadcast Vector (pre-broadcast connector forfeit gate)
@@ -1068,7 +1092,38 @@ fn main() {
     let (oafe_show, oafe_alpha_out, oafe_beta_out) =
         ha_build_show_direct(&mut oafe_rng, &oafe_coord.issuer_pp, &oafe_cred1, oafe_round_ctx)
             .unwrap();
-    oafe_coord.phase2b_accept_direct(&oafe_show).unwrap();
+    let oafe_out_pk = Point::GENERATOR.smul(Scalar::random(&mut oafe_rng));
+    let oafe_eph_pk = Point::GENERATOR.smul(Scalar::random(&mut oafe_rng));
+    let oafe_rcpt = oafe_coord
+        .phase2b_register_output(&mut oafe_rng, &oafe_show, oafe_out_pk, oafe_eph_pk)
+        .unwrap();
+    let oafe_other_out = AnonOutputSpec {
+        output_pubkey: Point::GENERATOR.smul(Scalar::random(&mut oafe_rng)),
+        amount_sat: 15_000,
+        ephemeral_pk: Point::GENERATOR.smul(Scalar::random(&mut oafe_rng)),
+    };
+    let oafe_prop_digest = proposal_digest(
+        oafe_coord.params.round_id,
+        oafe_coord.params.attempt_seq,
+        Txid::from_byte_array([0x40; 32]),
+        Txid::from_byte_array([0x49; 32]),
+        std::slice::from_ref(&oafe_other_out),
+    );
+    let oafe_fraud = EquivocationFraudProof {
+        receipt: oafe_rcpt.clone(),
+        proposal_round_id: oafe_coord.params.round_id,
+        proposal_attempt_seq: oafe_coord.params.attempt_seq,
+        proposal_tx_round_txid: Txid::from_byte_array([0x40; 32]),
+        proposal_vtxo_tree_root_txid: Txid::from_byte_array([0x49; 32]),
+        proposal_outputs: vec![oafe_other_out],
+        proposal_asp_sig: oafe_coord
+            .receipt_signer
+            .sign_digest(&mut oafe_rng, &oafe_prop_digest),
+    };
+    assert!(oafe_fraud.verify::<Bip340SchnorrSigner>(&oafe_coord.params.asp_receipt_pk));
+    let oafe_round_params_wire_hex = hex_encode(&oafe_coord.params.to_wire_bytes());
+    let oafe_receipt_wire_hex = hex_encode(&oafe_rcpt.to_wire_bytes());
+    let oafe_fraud_wire_hex = hex_encode(&oafe_fraud.to_wire_bytes());
 
     // Phase 2a: 1->2 OafeReissue vector (verified against fresh coordinator nonce without mutating Phase-2b nullifier).
     let oafe_re_nonce = oafe_coord.phase2a_issue_reissue_nonce(&mut oafe_rng);
@@ -1086,7 +1141,7 @@ fn main() {
         &mut oafe_rng,
         &oafe_coord.issuer_sk,
         &oafe_re_req1,
-        oafe_re_y_pt,
+        Some(oafe_re_y_pt),
         Some(oafe_re_y),
         oafe_re_ctx,
     )
@@ -1136,7 +1191,7 @@ fn main() {
         oafe_coord.asp_pk,
         2_000,
         50_000,
-        oafe_show.t_pt,
+        oafe_show.t_pt.unwrap(),
     )
     .unwrap();
     let oafe_pre_sigs = oafe_coord
@@ -1194,7 +1249,7 @@ fn main() {
     .unwrap();
 
     // Suppress unused helper import warning when run_user_phase1_and_2b isn't needed directly here.
-    let _ = run_user_phase1_and_2b::<StdRng>;
+    let _ = run_user_phase1_and_2b::<Bip340SchnorrSigner, StdRng>;
 
     // Deterministic NIST P-521 HA-KVAC Phase 1 + Phase 2b ShowDirect vector.
     let oafe_p521_ctx = b"BarkShield-OAFE-P521-Vec-v1";
@@ -1214,7 +1269,7 @@ fn main() {
         &mut oafe_rng,
         &oafe_p521_sk,
         &oafe_p521_req,
-        oafe_p521_y_pt,
+        Some(oafe_p521_y_pt),
         Some(oafe_p521_y),
         oafe_p521_ctx,
     )
@@ -1382,10 +1437,13 @@ fn main() {
     "kvac_sk_x0_hex": "{kvac_sk_x0_hex}",
     "kvac_sk_x1_hex": "{kvac_sk_x1_hex}",
     "kvac_sk_x2_hex": "{kvac_sk_x2_hex}",
+    "kvac_sk_x3_hex": "{kvac_sk_x3_hex}",
     "reissue_context_hex": "{reissue_ctx_hex}",
     "reissue_public_out_sat": 50000,
     "reissue_fee_sat": 0,
     "wire_reissue_compact_hex": "{wire_reissue_compact_hex}",
+    "antidos_epoch": {ad_epoch},
+    "antidos_wire_hex": "{ad_pres_wire_hex}",
     "honest_issue_vector": {{
       "context_hex": "{honest_issue_ctx_hex}",
       "req_wire_hex": "{honest_issue_req_wire_hex}",
@@ -1563,6 +1621,9 @@ fn main() {
     "forfeit_final_sig_hex": "{oafe_ff_sig_hex}",
     "y_batch_hex": "{oafe_y_batch_hex}",
     "t_secret_hex": "{oafe_t_secret_hex}",
+    "round_params_wire_hex": "{oafe_round_params_wire_hex}",
+    "receipt_wire_hex": "{oafe_receipt_wire_hex}",
+    "equivocation_fraud_wire_hex": "{oafe_fraud_wire_hex}",
     "p521_oafe": {{
       "curve": "NIST-P521",
       "ctx_hex": "{oafe_p521_ctx_hex}",
@@ -1668,8 +1729,11 @@ fn main() {
         kvac_sk_x0_hex = hex_encode(&kvac_sk.x0.to_be_bytes()),
         kvac_sk_x1_hex = hex_encode(&kvac_sk.x1.to_be_bytes()),
         kvac_sk_x2_hex = hex_encode(&kvac_sk.x2.to_be_bytes()),
+        kvac_sk_x3_hex = hex_encode(&kvac_sk.x3.to_be_bytes()),
         reissue_ctx_hex = hex_encode(reissue_ctx),
         wire_reissue_compact_hex = hex_encode(&wire_reissue_compact),
+        ad_epoch = ad_epoch,
+        ad_pres_wire_hex = ad_pres_wire_hex,
         honest_issue_ctx_hex = hex_encode(honest_issue_ctx),
         honest_issue_req_wire_hex = hex_encode(&honest_issue_req_wire),
         honest_issue_resp_wire_hex = hex_encode(&honest_issue_resp_wire),
@@ -1778,6 +1842,9 @@ fn main() {
         oafe_ff_sig_hex = hex_encode(oafe_ff_sigs[0].as_ref()),
         oafe_y_batch_hex = hex_encode(&oafe_y_batch.to_be_bytes()),
         oafe_t_secret_hex = hex_encode(&oafe_t_secret.to_be_bytes()),
+        oafe_round_params_wire_hex = oafe_round_params_wire_hex,
+        oafe_receipt_wire_hex = oafe_receipt_wire_hex,
+        oafe_fraud_wire_hex = oafe_fraud_wire_hex,
         oafe_p521_ctx_hex = hex_encode(oafe_p521_ctx),
         oafe_p521_pp_wire_hex = hex_encode(&oafe_p521_pp.to_wire_bytes()),
         oafe_p521_sk_x0_hex = hex_encode(&oafe_p521_sk.x0.to_be_bytes_vec()),
