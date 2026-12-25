@@ -1,5 +1,7 @@
 # Oblivious Adaptor-for-Forfeit Exchange (`HA-KVAC` OAFE)
 
+> **In plain terms:** OAFE lets Ark users refresh into unlinkable new coins asynchronously—with zero connector outputs. Your new anonymous coin starts locked with a blinded version of your forfeit secret. Whenever you forfeit your old coin, you unlock your new one—no holdouts, no server linking.
+
 > **Scope:** Integrated into `ark-shield-core` (`rust/ark-shield-core/src/kvac.rs` + `rust/ark-shield-core/src/oafe/`), serialized in canonical `BSHW\x01` (`wire.rs`), cross-verified in pure Python 3 (`scripts/verify_vectors.py` Section 8), and formally verified across **25 pure Lean 4 declarations** (`OafeHaKvac.lean`, `OafeAdaptor.lean`, `OafeRoundSafety.lean`; zero Mathlib, zero `sorry`, zero `native_decide`).
 > **Cryptographic basis:** Pure `secp256k1` on Bitcoin mainnet (generic over `PrimeGroup`, also verified on `NIST P-521`), zero Bitcoin soft forks, and zero new assumptions beyond CMZ14 AGM + DDH + BIP-340 / MuSig2 ROM.
 
