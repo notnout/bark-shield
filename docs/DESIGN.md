@@ -36,7 +36,7 @@ Bark-Shield solves the full loop with **zero Bitcoin soft forks** on standard `s
 flowchart TD
     subgraph R["1. Accountable Blinded Round (WabiSabi-Ark)"]
         direction LR
-        IN["Phase 1 (Tor #1)<br/>Input VTXO + cosigner_pk<br/>Blind CMZ14 + 9-Eq NIZK"]
+        IN["Phase 1 (Tor #1)<br/>Input VTXO + cosigner_pk<br/>Blind CMZ14 + 8-Eq NIZK"]
         OUT["Phase 2 (Tor #2)<br/>Unlinkable Show + AggBP51<br/>Signed Inclusion Receipt"]
         TREE["Phase 3a (Input Cosigners)<br/>ASP-Last Radix-4 All Nodes + P2A<br/>Proposal/v4 -> TreeSigned"]
         FORFEIT["Phase 3b (Pre-Broadcast Gate)<br/>0-Fee P2A Forfeits (v29+)<br/>Simultaneous Unlock -> Finalized"]
@@ -82,7 +82,7 @@ sequenceDiagram
     participant S as Ark Server (captaind)
     S->>U: Phase 0: Signed RoundParams/v6 (ppm + exit_delta + wakeup_bits)
     U->>S: Phase 1 (Tor #1): InputAttest/v4 + cosigner_pk + BlindReq
-    S->>U: Blind CMZ14 Credential + 9-Eq NIZK
+    S->>U: Blind CMZ14 Credential + 8-Eq NIZK (v2)
     Note over U,S: Phase Barrier (CollectingInputs -> CollectingOutputs)
     U->>S: Phase 2 (Tor #2): Show + AggBP51 (820 B) + Output Key
     S->>U: Signed Inclusion Receipt (>= 330 sat)
@@ -183,4 +183,4 @@ Bark-Shield rolls out into `bark` in **4 backwards-compatible protocol steps** (
 - **Visual architecture & protocol diagrams:** [DIAGRAMS.md](DIAGRAMS.md)
 - **Proof dependency graph (`lean/` + `lean-vcv/`):** [PROOF_GRAPH.md](PROOF_GRAPH.md)
 - **Normative wire & protocol spec:** [BARK-SHIELD-SPEC.md](../spec/BARK-SHIELD-SPEC.md)
-- **Reproduce all 300 pure-Lean (`59` constructive) + 15 VCV-io proofs, 96 Rust release tests (`13` `#![no_std]` verified-core + `83` `ark-shield-core`, incl. `8` OAFE E2E/red-team tests, `29` audit + `10` red-team regressions, `19,500` Rust↔Lean oracle checks across `16` command families incl. `PR1_REFRESH`, `ARB_SEND`, and `MOD500_PAIRS`, `17,339` fuzz trials, plus `--no-default-features` `12/12` lib tests), pure-Python cross-verifier (`8/8` sections + `52/52` negative tamper checks), and 500-user synthetic simulation:** [`verify_all.sh`](../scripts/verify_all.sh) (`./scripts/verify_all.sh`)
+- **Reproduce all 305 pure-Lean (`62` constructive) + 92 VCV-io proofs, 96 Rust release tests (`13` `#![no_std]` verified-core + `83` `ark-shield-core`, incl. `9` OAFE E2E/red-team tests, `29` audit + `10` red-team regressions, `19,500` Rust↔Lean oracle checks across `16` command families incl. `PR1_REFRESH`, `ARB_SEND`, and `MOD500_PAIRS`, `17,339` fuzz trials, plus `--no-default-features` `20/20` tests [`12` lib + `8` OAFE]), pure-Python cross-verifier (`8/8` sections + `56/56` negative tamper checks), and 500-user synthetic simulation:** [`verify_all.sh`](../scripts/verify_all.sh) (`./scripts/verify_all.sh`)

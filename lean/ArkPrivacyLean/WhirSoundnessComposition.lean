@@ -1362,4 +1362,148 @@ theorem whir_cl128_f7_classical_soundness_unconditional :
     domainBciks131_r0_f7 domainBciks131_r1_f7
   exact ⟨hR0Lt152, hR1Lt146, hProxLt130, hMain.2.2.2.2.2⟩
 
+/-! ### 9. Constructive 100-Bit End-to-End QROM Blueprint (`F_{p^{10}}` + `SHA-384` + `SHRINCS n=26`) -/
+
+set_option exponentiation.threshold 512 in
+/-- Decic extension field size `|F_{p^{10}}| = KOALA_P^10 ≈ 2^{309.9}`. -/
+def KOALA_EXT10_SIZE : Nat := KOALA_P ^ 10
+
+theorem koala_ext10_size_pos : 0 < KOALA_EXT10_SIZE :=
+  Nat.pow_pos (by rw [koala_p_val]; omega)
+
+set_option exponentiation.threshold 512 in
+/-- **Theorem (`bciks20_f10_with_18bit_eta_slack`):**
+    Over `F_{p^{10}}` (`|F_{p^{10}}| ≈ 2^{309.9}`), even WITH full `18`-bit `η^{-3}` Johnson
+    slack margin (`2^{82}` Round 0, `2^{88}` Round 1), BOTH WHIR rounds satisfy
+    `< 2^{-221} < 2^{-204}` classical proximity error (`> 102`-bit QROM Grover margin!). -/
+theorem bciks20_f10_with_18bit_eta_slack :
+    ErrRat.lt ⟨2 ^ 82, KOALA_EXT10_SIZE, koala_ext10_size_pos⟩ (ErrRat.pow2Inv 227) ∧
+    ErrRat.lt ⟨2 ^ 88, KOALA_EXT10_SIZE, koala_ext10_size_pos⟩ (ErrRat.pow2Inv 221) ∧
+    ErrRat.lt ⟨2 ^ 82, KOALA_EXT10_SIZE, koala_ext10_size_pos⟩ (ErrRat.pow2Inv 204) ∧
+    ErrRat.lt ⟨2 ^ 88, KOALA_EXT10_SIZE, koala_ext10_size_pos⟩ (ErrRat.pow2Inv 204) := by
+  have hBase : 2 ^ 309 < KOALA_EXT10_SIZE := by
+    have hGe : 2 ^ 24 * 127 < KOALA_P := by rw [koala_p_val]; omega
+    have hPow : (2 ^ 24 * 127) ^ 10 < KOALA_P ^ 10 := Nat.pow_lt_pow_left hGe (by decide)
+    have hMid : 2 ^ 309 ≤ (2 ^ 24 * 127) ^ 10 := by
+      rw [Nat.mul_pow, ← Nat.pow_mul]
+      have h127 : 2 ^ 69 ≤ 127 ^ 10 := by
+        have h1 : 2 ^ 69 * 2 = 2 ^ 70 := by rw [← Nat.pow_succ]
+        have h2 : 2 ^ 70 = (2 ^ 7) ^ 10 := by rw [← Nat.pow_mul]
+        have h3 : (2 ^ 7) ^ 10 = 128 ^ 10 := by rfl
+        have h4 : 128 ^ 10 < 2 * 127 ^ 10 := by decide
+        omega
+      calc 2 ^ 309 = 2 ^ 240 * 2 ^ 69 := by rw [← Nat.pow_add]
+        _ ≤ 2 ^ 240 * 127 ^ 10 := Nat.mul_le_mul_left _ h127
+    exact Nat.lt_of_le_of_lt hMid hPow
+  have hR0 : ErrRat.lt ⟨2 ^ 82, KOALA_EXT10_SIZE, koala_ext10_size_pos⟩ (ErrRat.pow2Inv 227) := by
+    unfold ErrRat.lt ErrRat.pow2Inv
+    dsimp only
+    rw [Nat.one_mul, ← Nat.pow_add]
+    exact hBase
+  have hR1 : ErrRat.lt ⟨2 ^ 88, KOALA_EXT10_SIZE, koala_ext10_size_pos⟩ (ErrRat.pow2Inv 221) := by
+    unfold ErrRat.lt ErrRat.pow2Inv
+    dsimp only
+    rw [Nat.one_mul, ← Nat.pow_add]
+    exact hBase
+  have hR0' : ErrRat.lt ⟨2 ^ 82, KOALA_EXT10_SIZE, koala_ext10_size_pos⟩ (ErrRat.pow2Inv 204) :=
+    ErrRat.lt_of_lt_of_le hR0 (ErrRat.pow2Inv_mono (by decide))
+  have hR1' : ErrRat.lt ⟨2 ^ 88, KOALA_EXT10_SIZE, koala_ext10_size_pos⟩ (ErrRat.pow2Inv 204) :=
+    ErrRat.lt_of_lt_of_le hR1 (ErrRat.pow2Inv_mono (by decide))
+  exact ⟨hR0, hR1, hR0', hR1'⟩
+
+set_option exponentiation.threshold 512 in
+/-- **Theorem (`sha384_bht_quantum_collision_bound`):**
+    A 384-bit digest (SHA-384) yields exact `128`-bit BHT quantum collision resistance
+    (`(2^128)^3 = 2^384`), closing the `85.3`-bit SHA-256 BHT ceiling. -/
+theorem sha384_bht_quantum_collision_bound :
+    (2 ^ 128) ^ 3 = 2 ^ 384 ∧
+    (∀ q : Nat, q < 2 ^ 128 → q ^ 3 < 2 ^ 384) := by
+  refine ⟨by rw [← Nat.pow_mul], fun q hq => ?_⟩
+  have hLt := Nat.pow_lt_pow_left hq (by decide : 3 ≠ 0)
+  rwa [← Nat.pow_mul] at hLt
+
+set_option exponentiation.threshold 512 in
+/-- **Theorem (`whir_qrom100_f10_sha384_shrincs26_blueprint`):**
+    Constructive **arithmetic parameter-sizing blueprint** (not a mechanized QROM
+    compressed-oracle adversary) proving that upgrading Stage 3 to
+    `F_{p^{10}}` + `SHA-384` + `n = 26`-byte `SHRINCS` clears `≥ 100`-bit margins
+    simultaneously across ALL four arithmetic budgets — with generous circuit-growth
+    headroom (`fieldNum ≤ 2^22`, covering `log_w = 18..20`, and `domainLog2 = 28, 27`
+    for `2^{86}` / `2^{92}` with `18`-bit `η^{-3}` slack):
+      1. STIR query + PoW rounds (`queries = [44, 28]`, `pow_bits = [28, 22]`: `< 2^{-100}` joint-Grover),
+      2. `F_{p^{10}}` interactive field soundness (`< 2^{-286}` for any `fieldNum ≤ 2^22`)
+         AND 2-round BCIKS20 proximity with `18`-bit `η^{-3}` slack even at `domainLog2 = 28, 27`
+         (`< 2^{-216} < 2^{-203}` total),
+      3. `SHA-384` BHT Merkle collision resistance (`(2^128)^3 = 2^384`, `128` bits `≥ 100`),
+      4. `n = 26`-byte `SHRINCS` hash output (`208` bits classical `⇒ 104`-bit Grover `≥ 100`). -/
+theorem whir_qrom100_f10_sha384_shrincs26_blueprint :
+    let oodPos : 0 < KOALA_EXT10_SIZE - KOALA_P := by
+      have h := koala_ood_size_pos
+      have hGe : KOALA_EXT_SIZE ≤ KOALA_EXT10_SIZE :=
+        Nat.pow_le_pow_right (by rw [koala_p_val]; omega) (by decide)
+      unfold KOALA_OOD_SIZE at h
+      omega
+    let proxErr := ErrRat.add
+      ⟨2 ^ 86, KOALA_EXT10_SIZE, koala_ext10_size_pos⟩
+      ⟨2 ^ 92, KOALA_EXT10_SIZE, koala_ext10_size_pos⟩
+    ErrRat.lt (ErrRat.add
+      (qromJointGroverRoundErr pq100JointGroverProfile.invRateR0
+        pq100JointGroverProfile.queries0 pq100JointGroverProfile.powBits0)
+      (qromJointGroverRoundErr pq100JointGroverProfile.invRateR1
+        pq100JointGroverProfile.queries1 pq100JointGroverProfile.powBits1))
+      (ErrRat.pow2Inv 100) ∧
+    (∀ fieldNum : Nat, fieldNum ≤ 2 ^ 22 →
+      ErrRat.lt ⟨fieldNum, KOALA_EXT10_SIZE - KOALA_P, oodPos⟩ (ErrRat.pow2Inv 286)) ∧
+    ErrRat.lt proxErr (ErrRat.pow2Inv 216) ∧
+    (2 ^ 128) ^ 3 = 2 ^ 384 ∧
+    (26 * 8) / 2 ≥ 100 := by
+  have hBase : 2 ^ 309 < KOALA_EXT10_SIZE := by
+    have hGe : 2 ^ 24 * 127 < KOALA_P := by rw [koala_p_val]; omega
+    have hPow : (2 ^ 24 * 127) ^ 10 < KOALA_P ^ 10 := Nat.pow_lt_pow_left hGe (by decide)
+    have hMid : 2 ^ 309 ≤ (2 ^ 24 * 127) ^ 10 := by
+      rw [Nat.mul_pow, ← Nat.pow_mul]
+      have h127 : 2 ^ 69 ≤ 127 ^ 10 := by
+        have h1 : 2 ^ 69 * 2 = 2 ^ 70 := by rw [← Nat.pow_succ]
+        have h2 : 2 ^ 70 = (2 ^ 7) ^ 10 := by rw [← Nat.pow_mul]
+        have h4 : 128 ^ 10 < 2 * 127 ^ 10 := by decide
+        omega
+      calc 2 ^ 309 = 2 ^ 240 * 2 ^ 69 := by rw [← Nat.pow_add]
+        _ ≤ 2 ^ 240 * 127 ^ 10 := Nat.mul_le_mul_left _ h127
+    exact Nat.lt_of_le_of_lt hMid hPow
+  have hOodPos : 0 < KOALA_EXT10_SIZE - KOALA_P := by
+    have h := koala_ood_size_pos
+    have hGe : KOALA_EXT_SIZE ≤ KOALA_EXT10_SIZE :=
+      Nat.pow_le_pow_right (by rw [koala_p_val]; omega) (by decide)
+    unfold KOALA_OOD_SIZE at h; omega
+  have hField286 : ∀ fieldNum : Nat, fieldNum ≤ 2 ^ 22 →
+      ErrRat.lt ⟨fieldNum, KOALA_EXT10_SIZE - KOALA_P, hOodPos⟩ (ErrRat.pow2Inv 286) := by
+    intro fieldNum hNum
+    have hP : KOALA_P < 2 ^ 31 := by rw [koala_p_val]; decide
+    have hSub : 2 ^ 308 < KOALA_EXT10_SIZE - KOALA_P := by
+      have hSplit : 2 ^ 309 = 2 ^ 308 + 2 ^ 308 := by rw [← Nat.mul_two, ← Nat.pow_succ]
+      have hLt : 2 ^ 31 < 2 ^ 308 := Nat.pow_lt_pow_right (by decide) (by decide)
+      omega
+    unfold ErrRat.lt ErrRat.pow2Inv
+    dsimp only
+    rw [Nat.one_mul]
+    calc fieldNum * 2 ^ 286
+        ≤ 2 ^ 22 * 2 ^ 286 := Nat.mul_le_mul_right _ hNum
+      _ = 2 ^ 308 := by rw [← Nat.pow_add]
+      _ < KOALA_EXT10_SIZE - KOALA_P := hSub
+  have hR0 : ErrRat.lt ⟨2 ^ 86, KOALA_EXT10_SIZE, koala_ext10_size_pos⟩ (ErrRat.pow2Inv 223) := by
+    unfold ErrRat.lt ErrRat.pow2Inv; dsimp only; rw [Nat.one_mul, ← Nat.pow_add]; exact hBase
+  have hR1 : ErrRat.lt ⟨2 ^ 92, KOALA_EXT10_SIZE, koala_ext10_size_pos⟩ (ErrRat.pow2Inv 217) := by
+    unfold ErrRat.lt ErrRat.pow2Inv; dsimp only; rw [Nat.one_mul, ← Nat.pow_add]; exact hBase
+  have hProx216 : ErrRat.lt
+      (ErrRat.add ⟨2 ^ 86, KOALA_EXT10_SIZE, koala_ext10_size_pos⟩
+                  ⟨2 ^ 92, KOALA_EXT10_SIZE, koala_ext10_size_pos⟩)
+      (ErrRat.pow2Inv 216) :=
+    ErrRat.lt_of_lt_of_le
+      (ErrRat.add_lt_add_of_le_of_lt
+        (ErrRat.le_of_lt (ErrRat.lt_of_lt_of_le hR0 (ErrRat.pow2Inv_mono (by decide))))
+        hR1)
+      (ErrRat.add_pow2Inv_half 216)
+  have hStir := whir_stir_query_rounds_joint_grover_100bit
+  exact ⟨hStir.2.2.2.1, hField286, hProx216, sha384_bht_quantum_collision_bound.1, by decide⟩
+
 end ArkPrivacy.WhirComp

@@ -1,6 +1,6 @@
 # Bark-Shield Proof Dependency Graph
 
-Machine-checked dependency map across both Lean 4 workspaces — the zero-Mathlib core library [`lean/ArkPrivacyLean/`](../lean/ArkPrivacyLean/) (**300 audited theorems/instances**, `59` constructive, across 27 proof modules + `AxiomAudit` + `AxiomCheck`, Lean `v4.33.1`, compile-time `run_cmd` axiom gate) and the split VCV-io workspace [`lean-vcv/BarkShieldVcv/`](../lean-vcv/BarkShieldVcv/) (**15 audited declarations** across 4 proof modules + `Audit`, Lean `v4.36.0`, importing `../lean` directly via `srcDir = "../lean"`).
+Machine-checked dependency map across both Lean 4 workspaces — the zero-Mathlib core library [`lean/ArkPrivacyLean/`](../lean/ArkPrivacyLean/) (**305 audited theorems/instances**, `62` constructive, across 28 proof modules + `AxiomAudit` + `AxiomCheck`, Lean `v4.33.1`, compile-time `run_cmd` axiom gate) and the split VCV-io workspace [`lean-vcv/BarkShieldVcv/`](../lean-vcv/BarkShieldVcv/) (**92 audited declarations** across 10 proof modules + `Audit`, Lean `v4.36.0`, importing `../lean` directly via `srcDir = "../lean"`).
 
 Companion verification inventory: [`FORMAL_VERIFICATION.md`](./FORMAL_VERIFICATION.md)
 
@@ -27,8 +27,8 @@ flowchart TD
     classDef hyp  fill:#ffffff,stroke:#868e96,color:#343a40,stroke-dasharray: 5 3
 
     subgraph ASSUMP["Cryptographic Assumptions & External Boundaries"]
-        H_DLOG["◇ DLog / DDH Hardness<br/>secp256k1 & NIST P-521"]:::hyp
-        H_ROM["◇ Random Oracle & AGM<br/>SHA-256 / BIP-340 / XOF"]:::hyp
+        H_DLOG["◇ DLog / DDH / Gap-DH / OMDL<br/>secp256k1 & NIST P-521"]:::hyp
+        H_ROM["◇ Random Oracle & GGM / AGM<br/>SHA-256 / BIP-340 / XOF"]:::hyp
         H_BCIKS["◇ BCIKS20 Proximity Gap<br/>Johnson Bound Axiom Input"]:::hyp
         H_L1["◇ Bitcoin L1 Consensus & CT Curve<br/>libsecp256k1 / k256 / bitcoind"]:::hyp
     end
@@ -37,13 +37,14 @@ flowchart TD
     subgraph CERT["Pure-Lean Primality, Framing, Bias & Non-Vacuity (lean/)"]
         M_GRP["✓ Group.lean (3)<br/>PrimeOrder, PrimeGroup, mod-q Balance"]:::done
         M_P521C["✓ P521OrderPrimeCert.lean (1)<br/>63-Node Pratt/Lucas Cert for P521_N"]:::done
+        M_SECPC["✓ SecpOrderPrimeCert.lean (1)<br/>13-Node Pratt/Lucas Cert for SECP_N"]:::done
         M_LUC["✓ LucasPrimality.lean (32)<br/>SECP_N, SECP_P, KOALA_P, P521_P, P521_N"]:::done
         M_FRAM["✓ TranscriptFraming.lean (7)<br/>U64_BE Injectivity, 54 Tags, XOF OutLen"]:::done
         M_BIAS["✓ WideScalarBias.lean (9)<br/>66B vs 98B TV, 7-Spare-Bit Trap, Pack66"]:::done
         M_ST["◐ StealthAddress.lean (9)<br/>bshield1 ECDH, Shared-Scan DDH, Intra-Ark"]:::part
         M_ARB["✓ ArbitraryAmountPrivacy.lean (4)<br/>Mod-500 Law, Fee Leak, Phase2 Burn"]:::done
         M_TOY["✓ ToyNonVacuity.lean (8)<br/>ToyGroup Instantiations (SECP_N & P521_N)"]:::done
-        M_AUD["✓ AxiomAudit.lean & AxiomCheck.lean<br/>Compile-Time run_cmd Gate (300 Decls)"]:::done
+        M_AUD["✓ AxiomAudit.lean & AxiomCheck.lean<br/>Compile-Time run_cmd Gate (305 Decls)"]:::done
     end
     style CERT fill:none,stroke:#868e96
 
@@ -58,7 +59,7 @@ flowchart TD
         M_REF["◐ RustRefinement.lean (10) + Oracle<br/>19,500 Diff Checks on verified-core Only"]:::part
         M_OHK["◐ OafeHaKvac.lean (16)<br/>r_iss, s_asp, delta*G, exactDistEq, AGM"]:::part
         M_OAD["✓ OafeAdaptor.lean (4)<br/>Leaf, Affine, Tweaked MuSig2, BIP-65"]:::done
-        M_ORS["✓ OafeRoundSafety.lean (6)<br/>Deadlock-Free, Single-Root, SECP & P521"]:::done
+        M_ORS["✓ OafeRoundSafety.lean (8)<br/>Deadlock-Free, Single-Root, SECP & P521"]:::done
     end
     style ALG fill:none,stroke:#868e96
 
@@ -68,31 +69,41 @@ flowchart TD
         M_FORK["◐ ForkingLemma.lean (9)<br/>Fixed-Stmt Bellare-Neven ROM Forking"]:::part
         M_IPA["◐ IpaExtraction.lean (6)<br/>6-8 Round Tree Extraction (Fixed P, x)"]:::part
         M_AGM["◐ CmzAgmUnforgeability.lean (10)<br/>CMZ14 AGM <= 3/q & Full BlindIssue <= 4/q"]:::part
-        M_WHIR["◐ WhirSoundnessComposition.lean (21)<br/>STIR QROM, F_p5 Bottleneck, F_p7/F_p8 BCIKS"]:::part
+        M_WHIR["◐ WhirSoundnessComposition.lean (25)<br/>STIR QROM, F_p7/F_p8, F_p10 + SHA-384 Blueprint"]:::part
         M_ZK["◐ ZeroKnowledgeSimulation.lean (38)<br/>CMZ14 Unlinkability & Conditional WHIR HVZK"]:::part
         M_COMP["◐ CompositionSecurity.lean (24)<br/>Union-Bound Round Soundness & View Hybrids"]:::part
     end
     style RED fill:none,stroke:#868e96
 
-    subgraph VCV["Split VCV-io Adaptive ROM Workspace (lean-vcv/)"]
+    subgraph VCV["Split VCV-io Adaptive ROM Workspace (lean-vcv/ - 92 Decls)"]
         V_CORE["✓ Core/Oracle.lean (2)<br/>CALLA game_liftComp & Framed RO Disjoint"]:::done
         V_TWO["✓ TwoRoleOracle.lean (2)<br/>Split-vs-Shared Two-Role ROM Equivalence"]:::done
-        V_SCH["✓ AdaptiveSchnorrAndAdaptor.lean (6)<br/>Adaptive P-521 EUF-CMA & Adaptor <= DLog"]:::done
+        V_SCH["✓ AdaptiveSchnorrAndAdaptor.lean (8)<br/>SECP_N & P521_N EUF-CMA & Adaptor <= DLog"]:::done
         V_PED["✓ PedersenAndBulletproofBridge.lean (5)<br/>Vector-Pedersen 64/256 & Adaptive Sigma FS"]:::done
-        V_AUD["✓ Audit.lean<br/>Compile-Time run_cmd Gate (15 Decls)"]:::done
+        V_SIG["◐ AdaptiveSigmaProtocols.lean (17)<br/>Fixed-Stmt 7 kvac.rs Matrices (12x8 & 2x1)"]:::part
+        V_BPF["◐ BulletproofMiddleFork.lean (19)<br/>(y, z, x) Middle Fork (<=109/q, <=318/q)"]:::part
+        V_KVC["◐ AdaptiveKvacAgmRom.lean (9)<br/>Static-KMA 7-Entry HA-KVAC & CMZ14 GGM"]:::part
+        V_MUS["◐ MuSig2ConcurrentSecurity.lean (12)<br/>Fork Algebra, BIP-327 Collapse, Rogue-Key"]:::part
+        V_STL["✓ AdaptiveStealthGapDh.lean (13)<br/>Gap-DH (<=qH), qH-CDH, 6-Scalar Bridge"]:::done
+        V_MDS["◐ WhirMdsMaskFoundation.lean (5)<br/>Base-Field F_p MDS Mask Foundation"]:::part
+        V_AUD["✓ Audit.lean<br/>Compile-Time run_cmd Gate (92 Decls)"]:::done
     end
     style VCV fill:none,stroke:#868e96
 
-    subgraph OPEN["Open Research & Production Formalization Targets"]
-        O_CMZ["○ Adaptive CMZ14 AGM/ROM<br/>Blind Issuance & Forged Show"]:::todo
-        O_BP["○ Bulletproofs Middle (x, y, z) Fork<br/>Bridging VectorPedersen -> IpaExtraction"]:::todo
-        O_MUSIG["○ Concurrent MuSig2 Adaptive EUF-CMA<br/>2-Nonce ROS & Key-Agg Security"]:::todo
-        O_MDS["○ Algebraic MDS Mask Oracle & BCIKS20<br/>Full WHIR Soundness + QROM F_p10"]:::todo
+    subgraph OPEN["Remaining Open Formalization Boundaries"]
+        O_CMZ["○ Adaptive Blind-Issuance KVAC AGM<br/>Full BlindIssue Basis + Forged Show Transcript"]:::todo
+        O_BP["○ End-to-End Bulletproofs Transcript<br/>Full Interactive-to-IPA Binding Composition"]:::todo
+        O_MUSIG["○ Concurrent 2-Nonce MuSig2 OMDL<br/>Interactive ROS / OMDL Extraction Reduction"]:::todo
+        O_SIG["○ Dynamic-Stmt Adaptive Sigma FS<br/>Full Round Transcripts & Challenge Binding"]:::todo
+        O_MDS["○ Live F_p5 WHIR MDS Masking<br/>Replacing Empirical 3.125% Subcube Blinding"]:::todo
+        O_WHIR_RT["○ Full WHIR Folding & Strict-QROM<br/>Round-by-Round RS Proximity + Compressed Oracle"]:::todo
+        O_UC["○ Monolithic UC Composition<br/>Concurrent Cross-Subprotocol Simulator"]:::todo
         O_MIR["○ MIR Extraction & CT Curve / L1 Regtest<br/>Charon/Aeneas + k256/zkp + bitcoind"]:::todo
     end
     style OPEN fill:none,stroke:#868e96
 
     M_P521C --> M_LUC
+    M_SECPC --> M_LUC
     M_GRP --> M_LUC
     M_GRP --> M_KVAC
     M_GRP --> M_PTLC
@@ -137,17 +148,29 @@ flowchart TD
     M_COMP --> M_TOY
 
     M_P521C --> V_SCH
+    M_SECPC --> V_SCH
     M_FRAM --> V_CORE
     H_DLOG --> V_SCH
     H_ROM --> V_SCH
     H_DLOG --> V_PED
     H_ROM --> V_PED
+    V_PED --> V_SIG
+    V_PED --> V_BPF
+    H_ROM --> V_KVC
+    V_SCH --> V_MUS
+    H_DLOG --> V_STL
+    H_ROM --> V_STL
     V_CORE --> V_AUD
     V_TWO --> V_AUD
     V_SCH --> V_AUD
     V_PED --> V_AUD
+    V_SIG --> V_AUD
+    V_BPF --> V_AUD
+    V_KVC --> V_AUD
+    V_MUS --> V_AUD
+    V_STL --> V_AUD
+    V_MDS --> V_AUD
 
-    M_TOY --> M_AUD
     M_FRAM --> M_AUD
     M_ST --> M_AUD
     M_ARB --> M_AUD
@@ -161,13 +184,20 @@ flowchart TD
     M_ST --> M_TOY
     M_AUD --> V_AUD
 
+    M_ST -.-> O_UC
     M_AGM -.-> O_CMZ
-    V_PED -.-> O_CMZ
+    V_KVC -.-> O_CMZ
+    V_SIG -.-> O_SIG
     M_IPA -.-> O_BP
-    V_PED -.-> O_BP
-    V_SCH -.-> O_MUSIG
-    M_WHIR -.-> O_MDS
-    M_ZK -.-> O_MDS
+    V_BPF -.-> O_BP
+    V_MUS -.-> O_MUSIG
+    V_MDS -.-> O_MDS
+    M_WHIR -.-> O_WHIR_RT
+    V_MDS -.-> O_WHIR_RT
+    M_COMP -.-> O_UC
+    V_KVC -.-> O_UC
+    V_MUS -.-> O_UC
+    V_STL -.-> O_UC
     M_REF -.-> O_MIR
     H_L1 -.-> O_MIR
 ```
@@ -180,13 +210,11 @@ Every amber (`◐`) and grey (`○`) node in the graph above corresponds to an e
 
 | Node | Status | Exact Proved Scope Today | What Remains Open |
 | :--- | :---: | :--- | :--- |
-| **`ForkingLemma.lean`** | `◐` | Fixed-statement Bellare–Neven ROM forking for Schnorr & 9-eq `HonestIssue` (`lean/`); generic adaptive Σ-protocol ROM forking is now proved in `lean-vcv/BarkShieldVcv/PedersenAndBulletproofBridge.lean` (`barkShield_sigma_adaptive_fs_bound`) | Instantiate `barkShield_sigma_adaptive_fs_bound` concretely for the 5-equation `Show`, `BlindReq`, `OutEq`, and `Balance` Σ-protocols |
-| **`CmzAgmUnforgeability.lean`** | `◐` | Static non-adaptive plain-MAC AGM EUF-CMA bound `<= 3/q` and full `BlindIssueResponse` AGM `<= 4/q` (`lean/`) | Adaptive blind-issuance AGM/ROM unforgeability covering forged `ShowPresentation` transcripts (`O_CMZ`) |
-| **`IpaExtraction.lean`** | `◐` | Inductive 6/7/8-round 4-ary tree extraction for fixed `(P, x)` (`lean/`) plus VCV-io Vector-Pedersen 64/256-slot binding `<= DLog + 1/|F|` (`lean-vcv/`) | Middle `(x, y, z)` Fiat–Shamir fork bridging `VectorPedersen` binding directly into `BulletproofSoundness.lean` (`O_BP`) |
-| **`WhirSoundnessComposition.lean`** | `◐` | Non-vacuous Round-0 (`2^64`) + Round-1 (`2^70`) + `18`-bit $\eta^{-3}$ slack BCIKS20 arithmetic bounds, `F_p5` Grover/CMS19 bottleneck, 85.3-bit BHT SHA-256 ceiling, and unconditional classical `Cl128` over `F_p7` (without slack) / `F_p8` (with slack) | Mechanizing BCIKS20 list-decoding itself in Lean 4 and upgrading the Stage-3 research prover to `F_p8`–`F_p10` + SHA-384 + `n >= 24` SHRINCS (`O_MDS`) |
-| **`ZeroKnowledgeSimulation.lean`** | `◐` | Exact zero-statistical-distance SHVZK for full CMZ14 issuer-unlinkability, legacy 5-eq `reveal_m1 = true`, 5-eq `Show`, 9-eq `HonestIssue`, Schnorr, PTLC, Bulletproofs; WHIR/CFS17 HVZK proved conditional on an independent uniform / full-rank linear mask `M` | Replacing `spartan_whir.rs`'s empirically tested (`16/16` trials) structured subcube blinding with an algebraically proved MDS mask oracle (`O_MDS`) |
-| **`CompositionSecurity.lean`** | `◐` | Modular bad-event union-bound round soundness (`secp256k1` & unconditional `P-521`), 5-hybrid Ark→LN privacy over 4-component views, Sybil/ROS/Wagner/Frozen-Heart barriers | Monolithic UC transcript-level composition over full `(nf, Bulletproofs, pre-sigs, BlameAbort)` views (`O_CMZ`, `O_MUSIG`) |
-| **`StealthAddress.lean`** | `◐` | ECDH completeness, view-only detection, uniform-tweak unlinkability, constructive DDH reduction (`SECP_N` & `P521_N`, non-vacuous in `ToyNonVacuity.lean`), and `payment_hash`-graph severance lemma conditional on canonical/`Phase2UnredeemedBurn` amounts | Models a single shared `scanPk` under a bijective-`H` ROM idealization (NOT adaptive two-address Gap-DH) and omits the $O(1/q)$ zero-scalar rejection-sampling gap vs. Rust |
-| **`RustRefinement.lean`** | `◐` | Hand-transcribed forward simulation (genuinely importing `ArbitraryAmountPrivacy.lean`, proving `burn < 500`, `burn = chg % 500`, and `500 ∣ amt -> burn = 0`) + `19,500` bit-exact compiled-oracle checks across `ark-shield-verified-core` (`quarantine`, `arb_send`, `mod500_pairs`, `wal`, `connector_gate`, `koala_gadgets`, `wire_framing`) | Automated MIR extraction (Charon/Aeneas) covering `kvac.rs`, `bulletproof.rs`, `ptlc.rs`, and `whir_stark/*`, plus constant-time `k256` / `secp256k1-zkp` FFI and `bitcoind -regtest` `submitpackage` CI (`O_MIR`) |
-| **`O_MUSIG` (Concurrent MuSig2)** | `○` | Single-session BIP-327/BIP-340 2-nonce & 3-of-3 keypath adaptor algebra (`PtlcBridge.lean`) and VCV-io single-party adaptive Schnorr + adaptor `<= DLog` (`lean-vcv/`) | Full multi-party concurrent adaptive 2-nonce MuSig2 / adaptor EUF-CMA proof in `lean-vcv/` |
-| **`OafeHaKvac.lean`** | `◐` | Completeness (`r_iss` + `s_asp`), 8-eq `x3` binding, `Show` iff (`δ·G`/`x3_g`), `exactDistEq` 3-response unlocked SHVZK, unlocked-key CMZ14 equivalence & AGM unforgeability, 0-bit post-extraction bijection, raw-polynomial AGM collapse & unforgeability (`SECP_N` & `P521_N`), `1/q` merge non-cancellation, nullifier collision bound | Static non-adaptive AGM model; adaptive blind-issuance AGM/ROM remains open (`O_CMZ`) |
+| **`O_CMZ` (`CmzAgmUnforgeability.lean`, `AdaptiveKvacAgmRom.lean`)** | `◐` / `○` | Static non-adaptive AGM (`≤ 3/q` plain MAC; `≤ 4/q` full `BlindIssueResponse` basis) and static-KMA 7-entry `HA-KVAC` & `CMZ14` GGM unforgeability | Adaptive blind-issuance KVAC AGM game including `P_cx0/P_x1/P_x2/E1_tilde/E2_tilde/s_asp` and forged `ShowPresentation` transcripts |
+| **`O_BP` (`IpaExtraction.lean`, `BulletproofMiddleFork.lean`)** | `◐` / `○` | Inductive 6–8 round IPA tree extraction plus algebraic `(y, z, x)` middle-fork range extraction (`bp51ForkSchedule ≤ 109/|F|`, `aggbp51M4ForkSchedule ≤ 318/|F|`, binding all 4 `vs : Fin 4 → F`, handling `±u` square collisions) | End-to-end interactive Bulletproofs transcript composition linking `VectorPedersen` directly to the live `bulletproof.rs` Fiat–Shamir schedule |
+| **`O_MUSIG` (`MuSig2ConcurrentSecurity.lean`)** | `◐` / `○` | Forked linear DLog algebra (`musig2_forked_linear_dlog_algebra`), BIP-327 second-distinct weight collapse (`1/|F|`), rogue-key sum bound, and single-session tweaked adaptor extraction `≤ DLog` | Full concurrent 2-nonce MuSig2 OMDL/ROS reduction matching BIP-327 interactive nonce sessions |
+| **`O_SIG` (`AdaptiveSigmaProtocols.lean`, `ForkingLemma.lean`)** | `◐` / `○` | Fixed-statement/fixed-matrix adaptive-RO Fiat–Shamir across all 7 `kvac.rs` matrices (incl. `12×8` `honestIssueMatrix` with `t_x3_g` and `2×1` `ct1PedBindMatrix`) against abstract `GenerableRelation hr` | Dynamic-statement adaptive Σ-protocol composition binding real `kvac.rs` public inputs and challenges |
+| **`O_MDS` (`WhirMdsMaskFoundation.lean`)** | `◐` / `○` | Standalone single-field `F_p` KoalaBear Vandermonde MDS mask-oracle HVZK | Multi-round `F_p5` WHIR opening MDS masking in live `spartan_whir.rs` (currently uses empirical 3.125% subcube blinding, `16/16` trials) |
+| **`O_WHIR_RT` (`WhirSoundnessComposition.lean`, `ZeroKnowledgeSimulation.lean`)** | `◐` / `○` | Non-vacuous Round-0 (`2^64`) + Round-1 (`2^70`) + `18`-bit $\eta^{-3}$ slack BCIKS20 arithmetic bounds, `F_p10` + `SHA-384` + `SHRINCS n=26` arithmetic QROM blueprint (incl. `qromJointGroverRoundErr`, `fieldNum ≤ 2^22`, `domainLog2 = 28, 27`), and `F_p5` / `SHA-256` ceilings | Round-by-round WHIR folding / Reed–Solomon proximity (BCIKS20) + strict-QROM compressed-oracle adversary, and upgrading the Stage-3 research prover from `F_p5` / `SHA-256` to `F_p10` + `SHA-384` + `n >= 26` SHRINCS |
+| **`O_UC` (`CompositionSecurity.lean`, `StealthAddress.lean`, `OafeHaKvac.lean`)** | `◐` / `○` | Modular union-bound composition in `lean/`, adaptive two-address stealth (`AdaptiveStealthGapDh.lean`: `≤ qH` DDH queries, `qH`-CDH, 6-scalar nonzero bridge `+ 6/|F|`, noting `G →ₒ F` & `P ≠ O` `+ 1/|F|`), and `OafeHaKvac` (`14` constructive, `2` `Classical.choice`) | Monolithic UC concurrent-composition simulator combining all sub-protocols inside a single ideal functionality |
+| **`O_MIR` (`RustRefinement.lean`)** | `◐` / `○` | Hand-transcribed forward simulation (importing `ArbitraryAmountPrivacy.lean`) + `19,500` bit-exact compiled-oracle checks across `ark-shield-verified-core` (`quarantine`, `arb_send`, `mod500_pairs`, `wal`, `connector_gate`, `koala_gadgets`, `wire_framing`) | Automated MIR extraction (Charon/Aeneas) covering `kvac.rs`, `bulletproof.rs`, `ptlc.rs`, and `whir_stark/*`, plus constant-time `k256` / `secp256k1-zkp` FFI and `bitcoind -regtest` `submitpackage` CI |

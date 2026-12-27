@@ -3,6 +3,7 @@ import VCVio.Foundations
 import VCVio.Schemes.Schnorr.Signature
 import ArkPrivacyLean.Group
 import ArkPrivacyLean.P521OrderPrimeCert
+import ArkPrivacyLean.SecpOrderPrimeCert
 
 /-!
   BarkShieldVcv.AdaptiveSchnorrAndAdaptor
@@ -15,16 +16,17 @@ import ArkPrivacyLean.P521OrderPrimeCert
   1. **Zero-Reproof Bridge from Pure-Lean `P521OrderPrimeCert` → Mathlib `Nat.Prime`:**
      Transfers `ArkPrivacy.P521Cert.p521_n_prime` directly into Mathlib's
      `Fact (Nat.Prime ArkPrivacy.P521_N)` so `ZMod ArkPrivacy.P521_N` is a `Field`!
-  2. **Adaptive Pointcheval–Stern ROM EUF-CMA for Bark-Shield Schnorr:**
+  1. **Adaptive Pointcheval–Stern ROM EUF-CMA for Bark-Shield Schnorr:**
      Instantiates `VCVio.Schemes.Schnorr.signature_euf_cma` with adaptive signing queries
      `qS`, adaptive RO queries `qH`, managed RO programming, and replay forking — both
-     generically and concretely on `ZMod ArkPrivacy.P521_N` (packed66 full-point
-     commitments give the tight `1 / |F|` predictability constant β instead of x-only's `2 / |F|`).
-  3. **VCV-io Adaptor Signature Witness Extraction & Zero-Loss DLog Reduction (`AdaptorPair`):**
-     Proves in VCV-io's `ProbComp` game framework that any adversary completing a verified
-     adaptor pre-signature `(R', s̃)` for challenge adaptor point `T = t • g` into a valid
-     signature `s` yields a concrete `DiffieHellman.DLogAdversary` winning `dlogExperiment g`
-     with probability at least the adversary's completion probability.
+     generically and concretely on `ZMod ArkPrivacy.P521_N` (exact for packed66 full-point
+     commitments, giving `β = 1 / |F|`) and `ZMod ArkPrivacy.SECP_N` (idealized full-point
+     model; BIP-340 x-only parity on Bitcoin L1 uses `β = 2 / |F|`).
+  2. **Single-Shot Adaptor Signature Witness Extraction & Zero-Loss DLog Reduction (`AdaptorPair`):**
+     Proves in VCV-io's `ProbComp` game framework that any adversary completing a single
+     verified full-point adaptor pre-signature `(R', s̃)` under static deterministic `chal`
+     and uniform `$ᵗ F` (no pre-signing oracle) yields a concrete `DiffieHellman.DLogAdversary`
+     winning `dlogExperiment g` with probability at least the adversary's completion probability.
 -/
 
 namespace BarkShieldVcv.AdaptiveSchnorrAndAdaptor
@@ -46,6 +48,11 @@ theorem natPrime_of_cert {p : Nat} (hp : ArkPrivacy.P521Cert.IsPrime p) : Nat.Pr
     our 63-node pure-Lean Pratt/Lucas certificate (`srcDir = "../lean"`). -/
 instance fact_prime_p521_n : Fact (Nat.Prime ArkPrivacy.P521_N) :=
   ⟨natPrime_of_cert ArkPrivacy.P521Cert.p521_n_prime⟩
+
+/-- Unconditional Mathlib `Fact (Nat.Prime ArkPrivacy.SECP_N)` discharged directly from
+    our 13-node pure-Lean Pratt/Lucas certificate (`srcDir = "../lean"`). -/
+instance fact_prime_secp_n : Fact (Nat.Prime ArkPrivacy.SECP_N) :=
+  ⟨natPrime_of_cert ArkPrivacy.SecpCert.secp_n_prime⟩
 
 /-- Noncomputable uniform sampler for `ZMod n` (`n ≠ 0`) that avoids reducing large moduli `n`
     during typeclass synthesis. -/
@@ -95,6 +102,29 @@ theorem p521_schnorr_adaptive_euf_cma
       ((qS : ENNReal) * (qS + qH) * ((Fintype.card (ZMod ArkPrivacy.P521_N) : ℝ≥0∞)⁻¹))
     let red := Schnorr.dlogReduction (ZMod ArkPrivacy.P521_N) G g M adv qH
     eps * (eps / (qH + 1 : ENNReal) - FiatShamir.challengeSpaceInv (ZMod ArkPrivacy.P521_N)) ≤
+      Pr{let x ← dlogExperiment g red}[x = true] :=
+  barkShield_schnorr_adaptive_euf_cma g hg M adv qS qH hQ
+
+/-- **Concrete Bitcoin `secp256k1` Full-Point Adaptive ROM EUF-CMA (`ZMod ArkPrivacy.SECP_N`):**
+    Instantiates `barkShield_schnorr_adaptive_euf_cma` over `ZMod ArkPrivacy.SECP_N` using
+    `fact_prime_secp_n` (discharged by the 13-node pure-Lean cert). Note: uses full-point
+    commitments (`β = 1/|F|`), abstracting BIP-340 x-only parity (`β = 2/|F|`) on L1. -/
+theorem secp256k1_schnorr_adaptive_euf_cma
+    {G : Type} [AddCommGroup G] [Module (ZMod ArkPrivacy.SECP_N) G]
+    [DecidableEq G] [SampleableType G]
+    (g : G) (hg : Function.Bijective (· • g : ZMod ArkPrivacy.SECP_N → G))
+    (M : Type) [DecidableEq M]
+    (adv : SignatureAlg.UnforgeableAdversary (Schnorr.signature (ZMod ArkPrivacy.SECP_N) G g M))
+    (qS qH : ℕ)
+    (hQ : ∀ pk, FiatShamir.signHashQueryBound (M := M) (Commit := G)
+      (Chal := ZMod ArkPrivacy.SECP_N) (S' := G × ZMod ArkPrivacy.SECP_N)
+      (oa := adv.main pk) qS qH) :
+    let eps :=
+      SignatureAlg.unforgeableAdvantage
+        (FiatShamir.runtime (Commit := G) (Chal := ZMod ArkPrivacy.SECP_N) M) adv -
+      ((qS : ENNReal) * (qS + qH) * ((Fintype.card (ZMod ArkPrivacy.SECP_N) : ℝ≥0∞)⁻¹))
+    let red := Schnorr.dlogReduction (ZMod ArkPrivacy.SECP_N) G g M adv qH
+    eps * (eps / (qH + 1 : ENNReal) - FiatShamir.challengeSpaceInv (ZMod ArkPrivacy.SECP_N)) ≤
       Pr{let x ← dlogExperiment g red}[x = true] :=
   barkShield_schnorr_adaptive_euf_cma g hg M adv qS qH hQ
 

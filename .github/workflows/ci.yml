@@ -43,7 +43,7 @@ jobs:
           elan toolchain install "$TOOLCHAIN"
           (cd lean && lean --version)
 
-      - name: Build Lean 4 proofs, native oracle & audit 300 theorems
+      - name: Build Lean 4 proofs, native oracle & audit 305 theorems
         working-directory: lean
         run: |
           lake build
@@ -70,8 +70,8 @@ jobs:
               for n, axs, _ in entries
               if axs and ({a.strip() for a in axs.split(",") if a.strip()} - allowed)
           ]
-          assert len(entries) == 300 and not bad, (len(entries), bad)
-          print(f"Lean 4 axiom audit passed ({len(entries)}/300 theorems clean).")
+          assert len(entries) == 305 and not bad, (len(entries), bad)
+          print(f"Lean 4 axiom audit passed ({len(entries)}/305 theorems clean).")
           PYEOF
 
       - name: Upload compiled Lean 4 refinement oracle
@@ -346,9 +346,41 @@ jobs:
                   f"rust-spec={sorted(rust_tags - spec_tags)}, spec-rust={sorted(spec_tags - rust_tags)}"
               )
 
+          # Fast (<1s) static audit of split lean-vcv/ workspace (10 proof modules, 92 declarations).
+          # Full VCVio + PolyFun + cslib (~3,100 files) compilation runs via scripts/verify_all.sh
+          # when .lake/packages is cached locally rather than cold-building in GitHub Actions.
+          vcv_dir = root / "lean-vcv" / "BarkShieldVcv"
+          vcv_mods = [
+              "Core/Oracle.lean",
+              "TwoRoleOracle.lean",
+              "AdaptiveSchnorrAndAdaptor.lean",
+              "PedersenAndBulletproofBridge.lean",
+              "AdaptiveSigmaProtocols.lean",
+              "BulletproofMiddleFork.lean",
+              "AdaptiveKvacAgmRom.lean",
+              "MuSig2ConcurrentSecurity.lean",
+              "AdaptiveStealthGapDh.lean",
+              "WhirMdsMaskFoundation.lean",
+          ]
+          for mod in vcv_mods:
+              mp = vcv_dir / mod
+              if not mp.is_file():
+                  violations.append(f"lean-vcv missing module: {mod}")
+                  continue
+              mtxt = mp.read_text(encoding="utf-8")
+              # Strip line comments and block comments for token check
+              stripped = re.sub(r"/-.*?-/", "", re.sub(r"--.*", "", mtxt), flags=re.S)
+              if re.search(r"\b(sorry|native_decide|axiom|admit)\b", stripped):
+                  violations.append(f"lean-vcv/BarkShieldVcv/{mod}: contains forbidden sorry/native_decide/axiom/admit")
+          audit_txt = (vcv_dir / "Audit.lean").read_text(encoding="utf-8")
+          n_prints = len(re.findall(r"^#print axioms ", audit_txt, re.M))
+          n_asserts = len(re.findall(r"``BarkShieldVcv\.", audit_txt))
+          if n_prints != 92 or n_asserts != 92:
+              violations.append(f"lean-vcv/BarkShieldVcv/Audit.lean count drift: #print={n_prints}, assert={n_asserts} (expected 92)")
+
           if violations:
               for v in violations:
                   print(f"HYGIENE VIOLATION: {v}", file=sys.stderr)
               sys.exit(1)
-          print(f"Repository hygiene clean across {len(files)} tracked source/doc files ({len(rust_tags)} tags synced 3-way).")
+          print(f"Repository hygiene clean across {len(files)} tracked source/doc files ({len(rust_tags)} tags synced 3-way; lean-vcv static audit {n_prints}/92 OK).")
           PYEOF

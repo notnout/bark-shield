@@ -29,6 +29,7 @@ import ArkPrivacyLean.LucasPrimality
 import ArkPrivacyLean.ZeroKnowledgeSimulation
 import ArkPrivacyLean.CompositionSecurity
 import ArkPrivacyLean.P521OrderPrimeCert
+import ArkPrivacyLean.SecpOrderPrimeCert
 import ArkPrivacyLean.TranscriptFraming
 import ArkPrivacyLean.WideScalarBias
 import ArkPrivacyLean.StealthAddress
@@ -347,6 +348,11 @@ import ArkPrivacyLean.AxiomAudit
 #print axioms ArkPrivacy.Oafe.RoundSafety.oafe_p521_agm_unforgeability_raw
 #print axioms ArkPrivacy.Oafe.RoundSafety.oafe_equivocation_fraud_proof_sound
 #print axioms ArkPrivacy.Oafe.RoundSafety.oafe_omission_detected_by_fraud_proof
+#print axioms ArkPrivacy.SecpCert.secp_n_prime
+#print axioms ArkPrivacy.WhirComp.koala_ext10_size_pos
+#print axioms ArkPrivacy.WhirComp.bciks20_f10_with_18bit_eta_slack
+#print axioms ArkPrivacy.WhirComp.sha384_bht_quantum_collision_bound
+#print axioms ArkPrivacy.WhirComp.whir_qrom100_f10_sha384_shrincs26_blueprint
 
 -- Compile-Time Axiom Gate (`lake build` fails immediately on sorryAx / native_decide / custom axioms)
 open Lean Elab Command in
@@ -650,7 +656,12 @@ run_cmd ArkPrivacy.AxiomAudit.assertStandardAxioms [
   ``ArkPrivacy.Oafe.RoundSafety.oafe_secp256k1_agm_unforgeability_raw,
   ``ArkPrivacy.Oafe.RoundSafety.oafe_p521_agm_unforgeability_raw,
   ``ArkPrivacy.Oafe.RoundSafety.oafe_equivocation_fraud_proof_sound,
-  ``ArkPrivacy.Oafe.RoundSafety.oafe_omission_detected_by_fraud_proof
+  ``ArkPrivacy.Oafe.RoundSafety.oafe_omission_detected_by_fraud_proof,
+  ``ArkPrivacy.SecpCert.secp_n_prime,
+  ``ArkPrivacy.WhirComp.koala_ext10_size_pos,
+  ``ArkPrivacy.WhirComp.bciks20_f10_with_18bit_eta_slack,
+  ``ArkPrivacy.WhirComp.sha384_bht_quantum_collision_bound,
+  ``ArkPrivacy.WhirComp.whir_qrom100_f10_sha384_shrincs26_blueprint
 ]
 
 open Lean Elab Command in
@@ -713,5 +724,8 @@ run_cmd ArkPrivacy.AxiomAudit.assertConstructiveAxioms [
   ``ArkPrivacy.Oafe.RoundSafety.oafe_secp256k1_agm_unforgeability_raw,
   ``ArkPrivacy.Oafe.RoundSafety.oafe_p521_agm_unforgeability_raw,
   ``ArkPrivacy.Oafe.RoundSafety.oafe_equivocation_fraud_proof_sound,
-  ``ArkPrivacy.Oafe.RoundSafety.oafe_omission_detected_by_fraud_proof
+  ``ArkPrivacy.Oafe.RoundSafety.oafe_omission_detected_by_fraud_proof,
+  ``ArkPrivacy.SecpCert.secp_n_prime,
+  ``ArkPrivacy.WhirComp.koala_ext10_size_pos,
+  ``ArkPrivacy.WhirComp.sha384_bht_quantum_collision_bound
 ]

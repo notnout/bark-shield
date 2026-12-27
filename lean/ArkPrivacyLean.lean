@@ -14,6 +14,7 @@ import ArkPrivacyLean.CmzAgmUnforgeability
 import ArkPrivacyLean.WhirSoundnessComposition
 import ArkPrivacyLean.RustRefinement
 import ArkPrivacyLean.P521OrderPrimeCert
+import ArkPrivacyLean.SecpOrderPrimeCert
 import ArkPrivacyLean.LucasPrimality
 import ArkPrivacyLean.ZeroKnowledgeSimulation
 import ArkPrivacyLean.CompositionSecurity

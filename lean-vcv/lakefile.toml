@@ -15,6 +15,7 @@ srcDir = "../lean"
 roots = [
   "ArkPrivacyLean.Group",
   "ArkPrivacyLean.P521OrderPrimeCert",
+  "ArkPrivacyLean.SecpOrderPrimeCert",
   "ArkPrivacyLean.TranscriptFraming",
   "ArkPrivacyLean.AxiomAudit"
 ]
